@@ -1,0 +1,151 @@
+# Milestones
+
+The steps of each milestone in the [roadmap](roadmap.md). The steps inside a milestone are in working order: each one can be tested before the next begins.
+
+"Watch out" lists what is already known to go wrong, from Plymouth, from Mrrp's and Catnip's prototypes, and from the kernel's and systemd's code. Mrrp's "watch out" lists came from its own prototypes; Mlem's will grow the same way as it is built.
+
+## M0 · Foundations and the questions
+
+An empty project that builds, a VM that boots like a real machine with an encrypted disk, a way to see every frame, and the answers the design is waiting for.
+
+1. Create the workspace and the crates from [Repository layout](README.md#repository-layout), with the root `Cargo.toml` of Catnip and Mrrp: edition 2024, the same toolchain, the same lints, the same release profile, GPL-3.0-or-later. Copy Mrrp's `rustfmt.toml`.
+2. Write the VM's setup mode: a static init, as Mrrp's, that formats the LUKS2 disk and writes the root.
+3. Write `cargo xtask vm`: the ESP image with mtools, Catnip from `../catnip`, an initramfs from `mkinitcpio` with a configuration in `target/vm`, QEMU with OVMF and a copy of its variables. At first, the initramfs has no Mlem and systemd's console agent asks.
+4. Write the camera: QMP's `screendump` every 20 ms, frames compared with expected pictures, a report of the first that differs.
+5. Write the monitor that runs in the VM, from Mrrp's, and put it in the initramfs as a unit of its own.
+6. Write `cargo xtask probe`, with one small program per question in the [design](../design/README.md#what-has-to-be-tried-first). Run each in the VM with each `--gpu`, and on the laptop's spare VT where that makes sense. Write the answers into the design.
+7. Set up CI: `cargo xtask lint` and the unit tests.
+
+**Done when** `cargo xtask vm --shell` gives a root prompt after a passphrase typed at systemd's console, the camera has filmed one boot from OVMF's logo to the prompt, and every question has an answer in the design.
+
+**Watch out**
+
+- OVMF's variable store is a file that QEMU writes. A copy per scenario, or the saved entries and variables of one leak into the next.
+- `mkinitcpio` as a normal user cannot read some host files, such as `/etc/shadow`, and warns. Its configuration in `target/vm` must not include hooks that need them.
+- Arch compresses kernel modules with zstd, and the VM's 9p modules have to be in the initramfs for `mount.usr=` (Mrrp's VM found the same).
+- The camera's `screendump` works with `virtio-vga` and writes nothing with `virtio-vga-gl` *(Mrrp, VM)*.
+- A process that survives the switch to the real root keeps the emptied initramfs as its root: `/proc`, `/dev` and `/usr/bin` are gone for it. A probe that looks at the real root does it through a descriptor for `/proc` opened at its start *(VM)*.
+- The kernel's fbdev client commits a black frame of its own when a real driver loads, and `fbcon` takes the screen back when anything writes to the console. A probe that films the screen holds the boot at its steps, so that nothing writes meanwhile *(VM)*.
+- A DRM driver's name can differ from its module's: `bochs` is `bochs-drm` *(VM)*.
+- Slint's fonts link fontconfig, which a static program cannot. `i-slint-common`'s feature `fontconfig-dlopen` avoids it; without system fonts, nothing is loaded *(VM)*.
+
+## M1 · A prompt that unlocks
+
+`mlemd` with the plain look only. Everything about the secret, the keyboard and the switch to the real root is written here, before anything is pretty.
+
+1. Write `mlem-sys`: cards and atomic commits with `TEST_ONLY`, dumb buffers, `CLOSEFB`, evdev with grab, LEDs and repeat, the kernel's uevents, the VT in `VT_PROCESS` and graphics mode, `efivarfs`, `mlock`.
+2. Write the state machine in `mlem-core`, and its property tests, with the plain look's events only.
+3. Write the password agent: inotify on the folder, the ask file's parser, the answer, and the [rules for the secret](../design/unlocking.md#the-secret).
+4. Write the plain look: colour, an embedded font with `fontdue`, the field, the disk's name.
+5. Write the keymap: compiled by a first `mlem bundle` (only the keymap for now), read with xkbcommon, Compose included.
+6. Write `mlem.service` for the initramfs, with `@mlemd`, `IgnoreOnIsolate=yes`, `Type=notify`, `WatchdogSec=10s` and `ExecStopPost=… restore-console`. Add it to the VM's initramfs by hand.
+7. Make `mlemd` cross the switch to the real root, with its directory descriptors.
+8. Write the scenarios `unlock`, `wrong-passphrase`, `layout`, `caps-lock`, `serial`, `timeout`, `kill-core`, `hang-core`, `switch-root` and `no-gpu`.
+
+**Done when** the VM's root is unlocked through Mlem with no text on the screen, `kill-core` gives a readable console prompt within 1 s, and the property tests run in CI.
+
+**Watch out**
+
+- A keyboard that is not grabbed sends its keys to the console as well, where the passphrase waits for whoever reads tty1 next.
+- `systemd-ask-password-console` reads the console too. If Mlem is not ready before it starts, its question flashes on the screen.
+- `simpledrm` may be the only card for seconds. Mlem has to work entirely on it.
+- Wipe the passphrase on every path out of a prompt: answered, cancelled, expired, withdrawn, and `mlemd` ending.
+- Every descriptor needs close-on-exec, and the renderer, when it comes, needs an explicit list.
+
+## M2 · Plymouth's place
+
+Mlem becomes a drop-in for Plymouth.
+
+1. Record what systemd 262 and Plymouth 26 send each other on the socket during a boot in the VM, and save it in `tests/recordings`.
+2. Write the protocol in `mlem-core` and the socket in `mlemd`, with the check for root. Replay the recordings in tests.
+3. Write `mlem` with the `plymouth` name, every option of the [table](../design/compatibility.md#the-plymouth-command).
+4. Write the settings' parser, `mlem check`, and `mlem bundle` with the settings and the keymap.
+5. Write the mkinitcpio hook and the dracut module, both thin, and the units, with `plymouth-quit.service` and `plymouth-quit-wait.service`.
+6. Add the fuzz targets `config`, `bundle`, `ask_file` and `plymouth`.
+7. Write the scenarios `plymouth-command`, `emergency`, `no-quit`, `to-getty`, and `to-mrrp` without the handoff's finer points.
+
+**Done when** Plymouth is uninstalled in the VM and Mrrp, systemd's status messages, and GDM and SDDM where they are installed, behave as before.
+
+**Watch out**
+
+- An abstract socket can be connected to by anyone; the check for root is on every connection, not once.
+- Mrrp's unit conflicts with `plymouth-quit.service`. Without a unit of that name, the ordering silently does nothing.
+- A hook that fails leaves a machine with no initramfs after a kernel update. The hook falls back to defaults instead.
+
+## M3 · The handoff chain
+
+The picture, from the firmware to the login screen.
+
+1. Write the bridge frame in `mlem-core`: its sources, the formula, the checks. Golden images of each.
+2. In a branch of Catnip: `display.handoff`, the handoff frame drawn with the same formula, `CatnipHandoff`, the BGRT, and `catnipctl handoff`. A test that compares Catnip's frame and Mlem's, pixel for pixel.
+3. Read the variable and the BGRT in `mlemd`, and decide the bridge frame.
+4. Follow cards that come and go: `simpledrm` to the real driver, with the frame redrawn and the state kept.
+5. Write `deactivate`, `reactivate` and `quit` with `CLOSEFB`, and the handoff record.
+6. Write `mlem doctor`'s checks of the command line and the kernel's configuration.
+7. Write the scenarios `catnip-*`, `no-catnip`, `mode-change`, `late-gpu`, `to-mrrp`, `stall` and `hundred-boots`.
+
+**Done when** `hundred-boots` has no gap from OVMF's logo to Mrrp's login screen, and on the laptop a film at 240 frames per second shows no black frame and no text after the firmware's logo.
+
+**Watch out**
+
+- Closing a card, or `RMFB`, switches off the planes that show its buffers. Only `CLOSEFB` leaves them.
+- After `deactivate`, a commit fails with `EACCES` because another process is master. That is not an error (Mrrp's rule 8).
+- A splash that touched the VT after it had let go painted the console over the desktop *(Mrrp, VM)*.
+- BGRT offsets are for the firmware's mode. When Catnip changed the mode, only the variable says where the logo is.
+
+## M4 · Themes
+
+1. Write `mlem-theme`: the loader, the root file with the bridge frame and the entry, `@mlem`, the options, `[images]` and `[sequences]`. Share what can be shared with `mrrp-theme` by copying, not by a dependency between the projects.
+2. Write `mlem-renderer`: the static build, the start from a descriptor, the private `tmpfs`, the sandbox, the memory files and `Drawn`/`Shown`.
+3. Write the plain look's handover to the theme and back, keeping the prompt.
+4. Write `@mlem-widgets` and the default theme with them, then two more: a minimal one, and one that starts from the bridge frame with `entry = "own"`.
+5. Write `mlem-preview`, with the simulated boot, `--bridge` and `--screenshot`, and `cargo xtask golden`.
+6. Write `cargo xtask size`, and compare with Plymouth.
+7. Write the scenarios `kill-renderer`, `hang-renderer` and `broken-theme`.
+
+**Done when** three themes run, `kill-renderer` passes in each, a theme can be written with the previewer alone, and the initramfs is no larger than with Plymouth.
+
+**Watch out**
+
+- Slint 1.19.1 panics at the first text on a system without any font, even if the theme imports one *(Mrrp)*. Add the built-in font to the collection first.
+- Slint's CPU renderer scales pictures without smoothing *(Mrrp)*.
+- A wrapper component that inherits from the theme hides its options *(Mrrp)*; re-export instead.
+- landlock rules did not match files on a 9p share in Mrrp's VM. The renderer's folder is a `tmpfs` of its own, so this does not arise.
+
+## M5 · The whole boot
+
+1. Progress: the targets of earlier boots, `mlem save`, `mlem-save.service`, the state in the bundle.
+2. Messages, the details view with `/dev/kmsg`, Esc.
+3. A second disk from `crypttab` in the real root, and several requests at once.
+4. The shutdown and update phases, `mlem-shutdown.service`, the change of phase from Plymouth's requests.
+5. The scenarios `two-disks`, `token`, `fido2-message`, `update`, `reboot` and `poweroff`.
+
+**Done when** those scenarios pass, and a reboot shows the theme's shutdown phase until the machine restarts.
+
+## M6 · Customisation
+
+1. `extends`, with the same rules as Catnip's `extends`.
+2. `mlem import-plymouth` for two-step themes, tested on every two-step theme in Arch's repositories.
+3. Translations, as Mrrp's.
+4. `mlem try` on a spare VT.
+5. A theme pack: Penumbra for Catnip, Mlem and Mrrp, and `Mrrp.splash` in a branch of Mrrp.
+
+**Done when** Penumbra's look goes from Catnip through Mlem into Mrrp without anything changing on screen but what the themes animate.
+
+## M7 · Daily driver
+
+1. The package, `cargo xtask dist`, and the PKGBUILD.
+2. `mlem doctor` and `mlem log`.
+3. The hardware checklist in `docs/hardware.md`, and the users' documents: installing, configuration, themes, troubleshooting.
+4. Install it on the laptop, with Plymouth still installed but out of the initramfs.
+
+**Done when** Mlem is the laptop's only boot splash for two weeks.
+
+## M8 · Hardening and 1.0
+
+1. seccomp for the renderer, completed; a review of what `mlemd` can be made to do.
+2. Fuzzing of every parser, for days.
+3. Notes for a security review of `mlemd`, and the review.
+4. dracut on Fedora, aarch64 in the VM.
+
+**Done when** 1.0 is released, and every machine in the test list passes the checklist.

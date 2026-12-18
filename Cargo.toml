@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "tests/vm/camera", "tests/vm/first-frame", "tests/vm/init", "tests/vm/monitor", "tests/vm/probes", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+publish = false
+
+# The versions are Mrrp's where Mrrp uses the crate (docs/design/references.md).
+[workspace.dependencies]
+mlem-vm-camera = { path = "tests/vm/camera" }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+drm = "0.15.0"
+i-slint-common = "=1.19.1"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "png"] }
+libc = "0.2.191"
+rustix = { version = "1.1.6", default-features = false, features = ["std"] }
+serde_json = "1.0"
+slint = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "renderer-software", "std", "unstable-fontique-012"] }
+slint-interpreter = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "renderer-software", "std"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# Every `unsafe` block carries a `// SAFETY:` comment (docs/development/README.md, Build rules).
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "warn"
+
+# mlemd stays in memory for the whole boot, and holds a passphrase: small, no unwinding.
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = "s"
+codegen-units = 1
+strip = true

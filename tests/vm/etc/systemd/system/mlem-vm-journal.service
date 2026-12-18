@@ -1,0 +1,9 @@
+[Unit]
+Description=Save the journal for cargo xtask probe
+After=multi-user.target out.mount
+
+[Service]
+Type=oneshot
+# Late enough for what the probe is about to be in it, early enough to be
+# there when xtask stops the VM.
+ExecStart=/usr/bin/sh -c 'sleep 3; journalctl --boot --output=short-monotonic > /out/journal.log'

@@ -1,0 +1,17 @@
+[package]
+name = "mlem-cli"
+description = "The mlem command, which also answers as plymouth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mlem"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

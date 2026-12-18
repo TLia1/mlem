@@ -1,0 +1,17 @@
+[package]
+name = "mlem-vm-probes"
+description = "Tries the questions of Mlem's design in the test VM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+drm = { workspace = true }
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "net", "process", "time"] }
+
+[lints]
+workspace = true

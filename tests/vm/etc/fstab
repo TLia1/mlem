@@ -1,0 +1,5 @@
+# The root is unlocked and mounted by the initramfs, and /usr is this
+# computer's, from mount.usr= on the command line (xtask/src/vm.rs).
+# These are the run's own folders: what /out holds is in target/vm/…/out.
+share  /share  9p  trans=virtio,version=9p2000.L,msize=262144,ro,nofail  0 0
+out    /out    9p  trans=virtio,version=9p2000.L,msize=262144,nofail     0 0

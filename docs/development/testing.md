@@ -1,0 +1,85 @@
+# Testing
+
+Decisions are tested as pure functions in milliseconds, pictures as images, and everything that involves the firmware, the initramfs, KMS and systemd in a virtual machine that boots through OVMF and Catnip into an encrypted disk. Real hardware is left with what only it can show: how real drivers take over the display.
+
+| Layer | Runs | Covers | Tools |
+| --- | --- | --- | --- |
+| Unit tests | Host, every commit | Settings, the bundle, Plymouth's requests, ask files, the handoff variable, BMP, progress | `cargo test` |
+| Property tests | Host, every commit | The splash's state machine under events in any order | `proptest` |
+| Recordings | Host, every commit | Plymouth's protocol, against what systemd and Plymouth really sent | `tests/recordings` |
+| Fuzzing | Host, nightly | Every parser of foreign input | `cargo-fuzz` |
+| Golden images | Host, every commit | Bridge frames from each source, pixel for pixel against `catnip-preview`; bundled themes in three sizes and each phase | `mlem-preview --screenshot` |
+| VM scenarios | On a machine with KVM, not in CI yet | Real boots: firmware, Catnip, the kernel, systemd, LUKS, Mrrp | `cargo xtask test` |
+| Real hardware | Before each release | GPUs and their drivers' takeover, panels, several monitors | A checklist and a phone's camera |
+
+## Seeing a gap
+
+A boot splash fails in moments that no screenshot taken afterwards shows. The scenarios therefore watch the screen for the whole boot, in two ways.
+
+**The camera** runs on the host. Every 20 ms it asks QEMU for the screen (`screendump` over QMP) and compares it with what should be there: the firmware's logo, Catnip's handoff frame, the bridge frame, the theme, Mrrp's login screen. It sees everything from power-on, including the moments before `mlemd` runs, and it fails a scenario at the first frame that is black where a picture was expected, shows console text, or differs from the bridge frame before the theme has begun. It can miss a gap shorter than 20 ms, which is why there is a second way.
+
+**The monitor** runs in the VM, from the initramfs on, as Mrrp's does: a real-time thread that asks the kernel every 0.4 ms which framebuffer each CRTC shows and whether it is active, and logs each change. A sample with no framebuffer, or an inactive CRTC, where Mlem holds a lit output, fails the scenario. It gives up DRM master at once after opening the card, or Mlem could not draw. It cannot see what is in a framebuffer; the camera can.
+
+Together they cover what the eye sees. A phone filming at 240 frames per second does the same on real hardware.
+
+## Scenarios
+
+| Scenario | Passes when |
+| --- | --- |
+| `unlock` | The passphrase typed in the theme's prompt unlocks the root, and from OVMF's logo to Mrrp's login screen the camera sees no black frame and no text |
+| `wrong-passphrase` | The theme says so, `failed` counts, and the right one works |
+| `two-disks` | A second disk from `crypttab` in the real root asks after the switch, and is answered; with the same passphrase, nobody asks twice |
+| `token` | With `swtpm`, the TPM unlocks without a prompt; with a wrong PCR, the recovery key's prompt appears and works |
+| `fido2-message` | A simulated token's "touch it" message is shown, and goes when it is touched |
+| `timeout` | A request that expires disappears from the screen |
+| `serial` | With a serial console, the passphrase can be typed there instead, and the screen's prompt goes away |
+| `layout` | With `fr:latin9` and a passphrase with a dead key, `pêche`, the disk unlocks; the layout is shown |
+| `caps-lock` | The theme is told, and the keyboard's light is right |
+| `kill-core` | `kill -9` on `mlemd` during a prompt: the console prompt can be read and typed into within 1 s |
+| `hang-core` | `mlemd` stopped during a prompt: the watchdog ends it, and the console prompt follows |
+| `kill-renderer`, `hang-renderer` | The plain look takes over within 300 ms, then a new renderer, with the characters typed so far |
+| `broken-theme` | The default theme, the bundle's hook saying why, and the boot unchanged otherwise |
+| `switch-root` | Mlem draws and takes keys after the switch, `systemctl status mlem` shows it active, and its renderer can be started again from the deleted initramfs |
+| `late-gpu` | The real driver is loaded seconds after `mlemd` starts: the picture is the same before and after, and a prompt half typed stays |
+| `no-gpu` | No graphics card (`-vga none`): no splash, and the console prompt works |
+| `catnip-firmware`, `catnip-color`, `catnip-image` | Catnip's handoff frame and Mlem's bridge frame are the same, pixel for pixel, in each mode |
+| `catnip-mismatch` | Catnip's picture is not in the bundle: the bridge frame is its colour, and the theme comes in over it |
+| `no-catnip` | OVMF starts the kernel directly: the firmware's logo is the bridge frame |
+| `mode-change` | Catnip set another mode than the firmware's: Mlem keeps it, and makes no mode-set |
+| `to-mrrp` | `deactivate` is answered within 20 ms; Mlem's last frame stays until the greeter's first; the handoff record is there and then gone |
+| `to-getty` | Without a display manager, the console shows a login prompt after `quit` |
+| `to-gdm`, `to-sddm` | As `to-mrrp`, with that display manager, if it is installed on the host |
+| `plymouth-command` | Every option of the `plymouth` command does what the [table](../design/compatibility.md#the-plymouth-command) says |
+| `emergency` | A root that cannot be mounted: the emergency shell can be read and used |
+| `update` | An offline update shows its progress, and the machine restarts behind the splash |
+| `reboot`, `poweroff` | The shutdown phase is on screen until QEMU stops |
+| `no-quit` | Nobody calls `quit`: Mlem leaves by itself, and a getty can be seen |
+| `stall` | Each process is stopped for 2 s at each step of both handoffs; every run ends on a login screen with the disk unlocked |
+| `hundred-boots` | 100 boots with a passphrase, and never a gap |
+
+## Real hardware
+
+The checklist comes with M7, in `docs/hardware.md`. It covers a cold boot with an encrypted root, a wrong passphrase, a second disk, the TPM where there is one, the first boot after a kernel update, two monitors, a rotated panel where there is one, reboot, and a film at 240 frames per second of a boot from power-on to the login screen, in which no frame may be black or show text after the firmware's logo. On machines with two GPUs it is gone through once with the panel alone and once with an external monitor.
+
+1.0 needs at least: the laptop (Intel panel, NVIDIA on HDMI), a desktop with AMD graphics, and one with NVIDIA's own driver, to show how [what Mlem cannot fix](../design/handoff.md#what-mlem-cannot-fix) looks.
+
+## The test VM
+
+The VM boots as a real machine does: OVMF, then Catnip from an ESP image, then the host's own kernel with an initramfs built by `mkinitcpio` from the host's files, as a normal user, with a configuration of its own. The initramfs unlocks a LUKS2 disk image, whose file system holds a small root with the `/etc` skeleton. `/usr` is the host's, read-only over 9p, through `mount.usr=` on the command line, so nothing has to be installed into an image.
+
+- On its first boot, with `--fresh`, or when `tests/vm/etc`, the setup's program or the VM's units have changed, the VM starts without Catnip, in a setup mode like Mrrp's VM: `tests/vm/init` as the init of a small initramfs, with the host's `/usr` over 9p. It formats the disk with the host's `cryptsetup` (passphrase `mlem`, argon2id with 64 MiB so that unlocking is quick), writes the root, and powers off, in about a second. Nothing on the host needs root. Enrolling a TPM2 token with `swtpm` comes with the `token` scenario (M5).
+- The ESP image is a GPT disk made with `sfdisk` and filled with mtools: Catnip's binary from `../catnip` (`cargo xtask build --release` there), its configuration from `tests/vm/esp`, the kernel and the initramfs. Catnip's entry gets the run's command line.
+- OVMF's variables are a copy per scenario, so Catnip's handoff variable and saved entries start clean.
+- The screen is `virtio-vga` by default, and the camera reads it through QMP. `--gpu` picks another, to see another driver take over from `simpledrm`.
+- Keys are typed through QMP's `send-key` from outside, so that they also reach the initramfs, where nothing of the scenario runs yet. The guest's keyboard layout therefore matters, as in Mrrp's VM.
+- Scenarios after the switch to the real root run as a unit in the VM, as in Mrrp, and write their result to a 9p folder of the host.
+- The VM's own hook, `tests/vm/initcpio`, puts the monitor, the probes and their units into the initramfs. Each unit starts only when the command line asks for it (`mlem.vm.monitor`, `mlem.vm.probe=NAME`), and the same units are in the real root, as a package would put them there.
+- The probes talk to xtask through a virtio serial port, `mlem.probe`, and the monitor writes to another, `mlem.monitor`. A probe can wait at a step while xtask looks at the screen or types.
+
+**Watch out**
+
+- `/usr` over 9p needs the 9p modules loaded before `sysusr-usr.mount`. The VM's hook adds a drop-in that orders the mount after `systemd-modules-load.service`; without it, the mount sometimes fails.
+- The real root's `/usr` is the host's, so whatever the host has installed runs in the VM after the switch: on a host with Plymouth, its units start there and talk to whatever listens on Plymouth's socket. `--append plymouth.enable=0` turns them off.
+- OVMF picks 1280x800 for `virtio-vga` and `qxl`, but 1920x1080 for `bochs`, whatever `xres` and `yres` say. The real drivers then set the monitor's preferred mode, 1920x1080.
+- OVMF prints `BdsDxe: loading Boot0002…` on the screen, below its logo, when it starts Catnip from the ESP. Catnip clears the screen to black when it starts the kernel, today. Without Catnip, the logo stays alone.
+- The camera is slower than the monitor: a picture that lasts less than 20 ms can be missed, and a picture still on its way can be taken for the one before. Look at the monitor's log beside the film.

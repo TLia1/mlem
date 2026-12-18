@@ -1,0 +1,20 @@
+# One of the questions of docs/design/README.md, "What has to be tried
+# first" (cargo xtask probe). The command line says which, as
+# mlem.vm.probe=NAME; the probe talks to xtask through the VM's port
+# mlem.probe.
+[Unit]
+Description=Try a question of Mlem's design in the test VM
+DefaultDependencies=no
+ConditionKernelCommandLine=mlem.vm.probe
+# The same as mlem.service (docs/development/packaging.md, "The unit"), so
+# that the probes find what Mlem will find.
+Before=systemd-ask-password-console.service cryptsetup-pre.target sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
+IgnoreOnIsolate=yes
+
+[Service]
+Type=notify
+ExecStart=@/usr/lib/mlem-vm/mlem-vm-probes @mlem-vm-probes
+KillMode=mixed
+SendSIGKILL=no

@@ -1,0 +1,20 @@
+[package]
+name = "mlem-vm-first-frame"
+description = "A throwaway renderer for the test VM: how long Slint takes to a first frame in the initramfs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# Only for its feature: Slint's fonts would otherwise link fontconfig, which
+# a static program cannot. No system fonts are asked for, so it is never
+# loaded either.
+i-slint-common = { workspace = true, features = ["fontconfig-dlopen"] }
+slint.workspace = true
+slint-interpreter.workspace = true
+
+[lints]
+workspace = true

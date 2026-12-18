@@ -1,0 +1,16 @@
+# What the screen shows, moment by moment (docs/development/testing.md,
+# "Seeing a gap"), from early in the initramfs until the VM stops. It writes
+# to the VM's port mlem.monitor, which is target/vm/…/monitor.log on the host.
+[Unit]
+Description=Watch the screen for the test VM
+DefaultDependencies=no
+ConditionKernelCommandLine=mlem.vm.monitor
+# Before anybody draws, and across the switch to the real root, as
+# mlem.service (docs/development/packaging.md, "The unit").
+Before=sysinit.target
+IgnoreOnIsolate=yes
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+ExecStart=@/usr/lib/mlem-vm/mlem-vm-monitor @mlem-vm-monitor

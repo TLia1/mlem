@@ -1,0 +1,16 @@
+[package]
+name = "mlem-vm-monitor"
+description = "Watches the test VM's screen from inside, from the initramfs on"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+drm = { workspace = true }
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "mount", "time"] }
+
+[lints]
+workspace = true

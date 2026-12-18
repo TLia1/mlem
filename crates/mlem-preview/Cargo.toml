@@ -1,0 +1,13 @@
+[package]
+name = "mlem-preview"
+description = "A Mlem theme in a window of the desktop, with a simulated boot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

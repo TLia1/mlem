@@ -1,0 +1,146 @@
+//! The test VM's setup mode (docs/development/testing.md, "The test VM"): the
+//! `/init` of an initramfs that formats the encrypted disk and writes the
+//! real root onto it, then powers off.
+//!
+//! `cargo xtask vm` runs it on the VM's first boot and after `--fresh`. It
+//! is linked statically, because `/usr` is not there yet when it starts. It
+//! uses the host's `cryptsetup` and `mkfs.ext4`, from the host's `/usr`, so
+//! that nothing on the host needs root.
+//!
+//! The VM gets the disk as `/dev/vda` and two folders of the host: `usr`,
+//! and `setup`, which holds `passphrase`, `uuid` and `root/`, the files of
+//! the new root.
+
+#![forbid(unsafe_code)]
+
+use std::ffi::CStr;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use rustix::fs::sync;
+use rustix::mount::{MountFlags, UnmountFlags, mount, unmount};
+use rustix::system::{RebootCommand, init_module, reboot};
+
+const DISK: &str = "/dev/vda";
+/// The name of the opened disk, as the VM's command line has it later.
+const MAPPED: &str = "root";
+/// What `cargo xtask vm` looks for in the serial log.
+const DONE: &str = "mlem-vm-init: the disk is ready";
+
+fn main() {
+    match run() {
+        Ok(()) => eprintln!("{DONE}"),
+        Err(e) => eprintln!("mlem-vm-init: {e:#}"),
+    }
+    sync();
+    // Returning would end the VM too, with a kernel panic that buries the message.
+    let _ = reboot(RebootCommand::PowerOff);
+}
+
+fn run() -> Result<()> {
+    load_modules(Path::new("/modules"))?;
+    for dir in ["proc", "sys", "dev", "run", "tmp", "usr", "setup", "mnt"] {
+        fs::create_dir_all(dir).with_context(|| format!("creating /{dir}"))?;
+    }
+    mount("proc", "/proc", "proc", MountFlags::empty(), None).context("mounting /proc")?;
+    mount("sysfs", "/sys", "sysfs", MountFlags::empty(), None).context("mounting /sys")?;
+    mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), None).context("mounting /dev")?;
+    for dir in ["/run", "/tmp"] {
+        mount("tmpfs", dir, "tmpfs", MountFlags::empty(), c"mode=0755").with_context(|| format!("mounting {dir}"))?;
+    }
+    mount_9p("usr", MountFlags::RDONLY)?;
+    mount_9p("setup", MountFlags::RDONLY)?;
+    for (link, target) in [("bin", "usr/bin"), ("sbin", "usr/bin"), ("lib", "usr/lib"), ("lib64", "usr/lib")] {
+        symlink(target, link).with_context(|| format!("linking /{link}"))?;
+    }
+
+    // From the host's /usr from now on.
+    run_program("modprobe", &["dm_crypt"])?;
+    let uuid = fs::read_to_string("/setup/uuid").context("reading /setup/uuid")?;
+    let key = "--key-file=/setup/passphrase";
+    // A quick key derivation: the VM boots hundreds of times, and its
+    // passphrase is written in the repository anyway.
+    #[rustfmt::skip]
+    run_program("cryptsetup", &[
+        "luksFormat", "--batch-mode", "--type", "luks2", "--uuid", uuid.trim(), "--label", "mlem-vm",
+        "--pbkdf", "argon2id", "--pbkdf-memory", "65536", "--pbkdf-parallel", "1", "--pbkdf-force-iterations", "4",
+        key, DISK,
+    ])?;
+    run_program("cryptsetup", &["open", key, DISK, MAPPED])?;
+    let device = format!("/dev/mapper/{MAPPED}");
+    run_program("mkfs.ext4", &["-q", "-L", "mlem-vm-root", &device])?;
+    mount(&*device, "/mnt", "ext4", MountFlags::empty(), None).context("mounting the new root")?;
+    write_root(Path::new("/setup/root"), Path::new("/mnt"))?;
+    unmount("/mnt", UnmountFlags::empty()).context("unmounting the new root")?;
+    run_program("cryptsetup", &["close", MAPPED])
+}
+
+/// The folders every root has, the links of a merged `/usr`, and the files
+/// of the skeleton.
+fn write_root(skeleton: &Path, root: &Path) -> Result<()> {
+    for dir in ["usr", "dev", "proc", "sys", "run", "tmp", "var", "home", "root", "mnt", "share", "out"] {
+        fs::create_dir(root.join(dir)).with_context(|| format!("creating /{dir}"))?;
+    }
+    fs::set_permissions(root.join("tmp"), Permissions::from_mode(0o1777))?;
+    fs::set_permissions(root.join("root"), Permissions::from_mode(0o700))?;
+    for (link, target) in [("bin", "usr/bin"), ("sbin", "usr/bin"), ("lib", "usr/lib"), ("lib64", "usr/lib")] {
+        symlink(target, root.join(link)).with_context(|| format!("linking /{link}"))?;
+    }
+    copy_tree(skeleton, root)?;
+    // Git does not keep these.
+    for name in ["etc/shadow", "etc/gshadow"] {
+        fs::set_permissions(root.join(name), Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// Loads every module in `dir`, in the order of the file names.
+fn load_modules(dir: &Path) -> Result<()> {
+    let mut paths = fs::read_dir(dir)?.map(|entry| Ok(entry?.path())).collect::<Result<Vec<_>>>()?;
+    paths.sort();
+    for path in paths {
+        init_module(&fs::read(&path)?, c"").with_context(|| format!("loading {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Mounts the folder QEMU shares as `tag` on the directory of that name.
+fn mount_9p(tag: &str, flags: MountFlags) -> Result<()> {
+    let options: &CStr = c"trans=virtio,version=9p2000.L,msize=262144";
+    mount(tag, format!("/{tag}"), "9p", flags, options).with_context(|| format!("mounting /{tag}"))
+}
+
+fn run_program(program: &str, args: &[&str]) -> Result<()> {
+    // Without udev, libdevmapper makes its device nodes itself.
+    let status = Command::new(program)
+        .args(args)
+        .env("DM_DISABLE_UDEV", "1")
+        .status()
+        .with_context(|| format!("starting {program}"))?;
+    if !status.success() {
+        bail!("`{program} {}` failed ({status})", args.join(" "));
+    }
+    Ok(())
+}
+
+/// Copies files, folders and links into `to`, which may exist. Root owns
+/// the copies.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+    for entry in fs::read_dir(from).with_context(|| format!("listing {}", from.display()))? {
+        let entry = entry?;
+        let (path, to) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&path, &to)?;
+        } else if kind.is_symlink() {
+            symlink(fs::read_link(&path)?, &to)?;
+        } else {
+            fs::copy(&path, &to).with_context(|| format!("copying {}", path.display()))?;
+        }
+    }
+    Ok(())
+}

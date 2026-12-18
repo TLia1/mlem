@@ -1,0 +1,15 @@
+# Catnip in the test VM (cargo xtask vm). xtask adds an entry for the
+# kernel, with the run's command line.
+version = 1
+
+# First, so that it applies in safe mode too.
+[debug]
+serial = true
+# `CATNIP:EVENT boot id=linux` on the serial port, for the probes and the
+# scenarios to know when the kernel starts.
+test_events = true
+
+[boot]
+# Straight to the kernel, as on a machine whose menu is hidden.
+timeout = 0
+menu = "hidden"
