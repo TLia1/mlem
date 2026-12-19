@@ -84,7 +84,7 @@ What CI checks:
 cargo xtask lint && cargo test --workspace && cargo xtask golden
 ```
 
-The last one, from M3, compares the bundled themes, and the bridge frames, with the pictures in `tests/golden`. If they were meant to change, `cargo xtask golden --update` draws them anew.
+The last one, from M3, compares the bridge frames, and from M4 the bundled themes, with the pictures in `tests/golden`. If they were meant to change, `cargo xtask golden --update` draws them anew. With a checkout of Catnip in `../catnip`, it also draws each of Catnip's handoff frames with `catnip-preview` and compares them with Mlem's drawing of what Catnip's variable says, pixel for pixel.
 
 The scenarios that run in the VM are not in CI. A name after the command runs only [that one](testing.md#scenarios):
 
@@ -111,12 +111,12 @@ Comments in the code name the document that explains more, and its section: `(do
 | `cargo xtask lint` | M0 | Checks the formatting, runs Clippy with warnings denied, then `deps` and the absolute paths in `mlemd` |
 | `cargo xtask deps` | M0 | Checks `mlemd`'s dependencies against the allow-list |
 | `cargo xtask probe [QUESTION…] [--gpu DEVICE…]` | M0 | Runs the prototypes that answer [the questions](../design/README.md#what-has-to-be-tried-first) in the VM, each on the graphics cards it is about. On this computer's spare VT, with `--here`, it is not written yet |
-| `cargo xtask golden [--update]` | M3 | Renders the bridge frames and the bundled themes, and compares them with stored images |
+| `cargo xtask golden [--update]` | M3 | Renders the bridge frames and the bundled themes, and compares them with stored images; and Catnip's handoff frames with Mlem's |
 | `cargo xtask size` | M4 | Builds an initramfs with Mlem and one with Plymouth from this computer, and compares their sizes |
 | `cargo xtask dist [--for DISTRIBUTION]` | M7 | Lays out what the package installs in `target/dist` |
 
 - `--gpu` chooses the VM's graphics card: `virtio-vga` (the default), `bochs`, `qxl`, `virtio-vga-gl`, or `none`. Each takes over from `simpledrm` differently, which is what the handoff scenarios want to see. The camera cannot see `virtio-vga-gl`, and `none` has nothing to see: the `no-gpu` scenario uses it.
-- Each boot's initramfs gets its own bundle, made by `mlem bundle` from a small root with the scenario's `vconsole.conf` and `locale.conf`, appended to the image as an uncompressed cpio archive. `mkinitcpio` runs only when the hook, the units or `mlemd` have changed.
+- Each boot's initramfs gets its own bundle, made by `mlem bundle` from a small root with the scenario's `vconsole.conf` and `locale.conf`, and with the pictures Catnip's branch's `catnipctl handoff` names on the run's ESP, appended to the image as an uncompressed cpio archive. `mkinitcpio` runs only when the hook, the units or `mlemd` have changed.
 - `--append` adds to the kernel's command line, for example `--append plymouth.enable=0`.
 - The VM formats its encrypted disk itself, on its first boot, so nothing on the host needs root. `cargo xtask vm --fresh` starts again with a new disk.
 

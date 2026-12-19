@@ -2370,7 +2370,10 @@ name = "mlem-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "flate2",
+ "image",
  "mlem-core",
+ "toml",
  "xkbcommon",
 ]
 
@@ -5085,6 +5088,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "image",
  "mlem-core",
  "mlem-vm-camera",
  "rustix 1.1.6",

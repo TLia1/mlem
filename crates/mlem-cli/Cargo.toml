@@ -13,7 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+flate2.workspace = true
+image.workspace = true
 mlem-core.workspace = true
+toml.workspace = true
 xkbcommon.workspace = true
 
 [lints]

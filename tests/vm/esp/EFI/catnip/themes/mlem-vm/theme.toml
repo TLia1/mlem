@@ -1,0 +1,18 @@
+# The test VM's Catnip theme: the default list on a plain colour, and a
+# picture for the handoff (Mlem's docs/design/handoff.md, "What Catnip
+# hands over"). Its pictures have soft edges, to try the formula on every
+# alpha: tests/golden/bridge/pictures.py drew them.
+
+[theme]
+name = "Mlem VM"
+format = 1
+extends = "default-list"
+
+[palette]
+bg = "#1e1e2e"
+
+[background]
+color = "$bg"
+
+[handoff]
+image = "logo.png"

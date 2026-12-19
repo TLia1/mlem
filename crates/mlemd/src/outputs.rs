@@ -13,6 +13,7 @@ use mlem_core::OutputId;
 use mlem_sys::Dir;
 use mlem_sys::drm::control::crtc;
 use mlem_sys::kms::{Canvas, Card, CommitError, Screen};
+use mlem_sys::poller::Poller;
 
 use crate::log::{info, warning};
 
@@ -41,12 +42,27 @@ pub struct Outputs {
     next_id: u32,
     /// Frames on their way to the screen, and until when to wait for them.
     pending: Vec<(OutputId, Duration)>,
+    /// The size a dark output is lit with, if it can be: the first lit
+    /// output's, which is simpledrm's when the real driver takes over, or
+    /// what Catnip says it left (docs/design/handoff.md, rule 2).
+    keep: Option<(u16, u16)>,
+    /// `keep` came from a lit output, and is not changed again.
+    keep_seen: bool,
+}
+
+/// An output that [`Outputs`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Added {
+    pub id: OutputId,
+    pub size: (u32, u32),
+    /// It shows nothing: a driver that took over left its CRTC off.
+    pub dark: bool,
 }
 
 impl Outputs {
     /// Opens `dri/cardN` and returns its card and its outputs. `master`
     /// says whether Mlem holds the display, and keeps the card's master.
-    pub fn add_card(&mut self, dev: &Dir, name: &str, token: u64, master: bool) -> io::Result<Vec<OutputId>> {
+    pub fn add_card(&mut self, dev: &Dir, name: &str, token: u64, master: bool) -> io::Result<Vec<Added>> {
         if self.cards.iter().any(|entry| entry.name == name) {
             return Ok(Vec::new());
         }
@@ -66,6 +82,19 @@ impl Outputs {
         self.cards.iter().find(|entry| entry.token == token)
     }
 
+    /// The size dark outputs are lit with until a lit one says otherwise.
+    pub fn keep_size(&mut self, size: (u32, u32)) {
+        if !self.keep_seen {
+            self.keep = Some((size.0.try_into().unwrap_or(u16::MAX), size.1.try_into().unwrap_or(u16::MAX)));
+        }
+    }
+
+    /// An output's size.
+    pub fn size(&self, id: OutputId) -> Option<(u32, u32)> {
+        let (card, output) = self.find(id)?;
+        Some(self.cards[card].outputs[output].screen.head().size())
+    }
+
     /// Forgets a card that has gone, with its outputs; returns its token.
     pub fn remove_card(&mut self, name: &str) -> Option<(u64, Vec<OutputId>)> {
         let index = self.cards.iter().position(|entry| entry.name == name)?;
@@ -80,10 +109,10 @@ impl Outputs {
     }
 
     /// A card said that its connectors changed: a monitor came or went.
-    pub fn rescan(&mut self, name: &str) -> (Vec<OutputId>, Vec<OutputId>) {
+    pub fn rescan(&mut self, name: &str) -> (Vec<Added>, Vec<OutputId>) {
         let Some(index) = self.cards.iter().position(|entry| entry.name == name) else { return Default::default() };
         let mut entry = self.cards.remove(index);
-        let heads = match entry.card.heads() {
+        let heads = match entry.card.heads(self.keep) {
             Ok(heads) => heads,
             Err(e) => {
                 warning!("card {name}: {e}");
@@ -109,8 +138,8 @@ impl Outputs {
     }
 
     /// Makes a screen of every connected head that has none yet.
-    fn find_heads(&mut self, entry: &mut CardEntry) -> Vec<OutputId> {
-        let heads = match entry.card.heads() {
+    fn find_heads(&mut self, entry: &mut CardEntry) -> Vec<Added> {
+        let heads = match entry.card.heads(self.keep) {
             Ok(heads) => heads,
             Err(e) => {
                 warning!("card {}: cannot read its outputs: {e}", entry.name);
@@ -123,6 +152,15 @@ impl Outputs {
                 continue;
             }
             let (width, height) = head.size();
+            if head.lit && !self.keep_seen {
+                self.keep = Some(head.mode.size());
+                self.keep_seen = true;
+            }
+            let dark = !head.lit;
+            if dark && let Some((keep_width, keep_height)) = self.keep.filter(|keep| *keep != head.mode.size()) {
+                // The picture changes size here: Mlem does not scale (docs/design/handoff.md, "Rules").
+                info!("{} offers no {keep_width}x{keep_height} mode: lit at its preferred one", head.name);
+            }
             let description = format!(
                 "{} {width}x{height}@{}, {}{}",
                 head.name,
@@ -136,7 +174,7 @@ impl Outputs {
                     self.next_id += 1;
                     info!("output {}: {description} on {}", id.0, entry.name);
                     entry.outputs.push(Output { id, screen });
-                    added.push(id);
+                    added.push(Added { id, size: (width, height), dark });
                 }
                 Err(e) => warning!("{description} on {}: no buffers: {e}", entry.name),
             }
@@ -168,6 +206,12 @@ impl Outputs {
                     self.pending.push((id, now + FLIP_TIMEOUT));
                 }
                 Ok(!committed.event)
+            }
+            // Somebody else is master: the frame waits until Mlem is again
+            // (docs/design/handoff.md, "Watch out").
+            Err(CommitError::NotMaster) => {
+                info!("output {} ({}): not master, no frame", id.0, output.screen.head().name);
+                Ok(true)
             }
             Err(e) => {
                 warning!("output {} ({}): no frame: {e}; it keeps what it shows", id.0, output.screen.head().name);
@@ -210,6 +254,42 @@ impl Outputs {
                 id
             })
             .collect()
+    }
+
+    /// Waits, at most `within`, for the frames on their way to reach the
+    /// screen: `deactivate` finishes the flip before it gives up master
+    /// (docs/design/handoff.md, rule 7). Returns the outputs whose frame came.
+    pub fn finish_flips(&mut self, within: Duration) -> Vec<OutputId> {
+        let mut done = Vec::new();
+        let until = mlem_sys::clock::monotonic() + within;
+        while !self.pending.is_empty() {
+            let now = mlem_sys::clock::monotonic();
+            if now >= until {
+                warning!("{} frames had not reached the screen after {} ms", self.pending.len(), within.as_millis());
+                break;
+            }
+            let Ok(poller) = Poller::new() else { break };
+            let waiting: Vec<u64> = self
+                .cards
+                .iter()
+                .filter(|entry| entry.outputs.iter().any(|output| self.pending.iter().any(|(id, _)| *id == output.id)))
+                .map(|entry| entry.token)
+                .collect();
+            for entry in self.cards.iter().filter(|entry| waiting.contains(&entry.token)) {
+                let _ = poller.add(&entry.card, entry.token);
+            }
+            let Ok(ready) = poller.wait(Some(until - now)) else { break };
+            for token in ready {
+                done.extend(self.flips(token));
+            }
+        }
+        done
+    }
+
+    /// Every output Mlem has drawn on: its connector's name and its size.
+    pub fn shown(&self) -> Vec<(OutputId, String, (u32, u32))> {
+        let screens = self.cards.iter().flat_map(|entry| &entry.outputs).filter(|output| output.screen.shown());
+        screens.map(|output| (output.id, output.screen.head().name.clone(), output.screen.head().size())).collect()
     }
 
     pub fn next_deadline(&self) -> Option<Duration> {

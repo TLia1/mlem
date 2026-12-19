@@ -1,6 +1,6 @@
 //! Mlem's daemon (docs/design/architecture.md): it holds the display, the
-//! keyboard and the passphrase, and answers on Plymouth's socket. M1 draws
-//! the plain look only.
+//! keyboard and the passphrase, and answers on Plymouth's socket. It draws
+//! the plain look over the bridge frame (docs/design/handoff.md).
 //!
 //! `mlemd` runs the loop of docs/design/input.md, "Input and the event
 //! loop": it turns what happens into the state machine's events, and does
@@ -15,12 +15,14 @@
 #![forbid(unsafe_code)]
 
 mod agent;
+mod bridge;
 mod keyboards;
 mod keys;
 mod log;
 mod outputs;
 mod plain;
 mod plymouth;
+mod record;
 
 use std::collections::VecDeque;
 use std::ffi::c_int;
@@ -30,9 +32,10 @@ use std::time::Duration;
 
 use mlem_core::bundle::{self, Index};
 use mlem_core::config::Config;
+use mlem_core::handoff::record::Output as RecordedOutput;
 use mlem_core::secret::Passphrase;
 use mlem_core::uevent::{Change, Device, Uevent};
-use mlem_core::{Action, Edit, Event, Locks, SecretEdit, Splash, Time};
+use mlem_core::{Action, Edit, Event, Locks, OutputId, SecretEdit, Splash, Time, View};
 use mlem_sys::input::KeyState;
 use mlem_sys::notify::Notifier;
 use mlem_sys::poller::Poller;
@@ -43,10 +46,11 @@ use mlem_sys::vt::{Display, Vt};
 use mlem_sys::{Dir, clock, kms, memory};
 
 use crate::agent::Agent;
+use crate::bridge::Handoff;
 use crate::keyboards::Keyboards;
 use crate::keys::{Keymap, Keys, Press};
 use crate::log::{debug, error, info, warning};
-use crate::outputs::Outputs;
+use crate::outputs::{Added, Outputs};
 use crate::plain::Plain;
 
 /// Where `mlem bundle` puts it in the initramfs (docs/development/packaging.md).
@@ -56,6 +60,8 @@ const BUNDLE_LIMIT: u64 = 64 << 20;
 /// for this long.
 const UNREADY_EVERY: Duration = Duration::from_millis(10);
 const UNREADY_FOR: Duration = Duration::from_secs(2);
+/// How long `deactivate` waits for a frame on its way to the screen.
+const FINISH_FLIPS: Duration = Duration::from_millis(50);
 
 /// What woke the loop.
 const SIGNALS: u64 = 1;
@@ -129,6 +135,7 @@ fn restore_console() -> ExitCode {
 struct Daemon {
     dev: Dir,
     proc: Dir,
+    run: Dir,
     poller: Poller,
     signals: Signals,
     vt_signals: (c_int, c_int),
@@ -143,6 +150,14 @@ struct Daemon {
     keyboards: Keyboards,
     keys: Keys,
     plain: Plain,
+    /// What was on screen before Mlem: the bridge frame under everything.
+    handoff: Handoff,
+    /// What each output shows, for the handoff record.
+    views: Vec<(OutputId, View)>,
+    /// `[handoff] record`.
+    record: bool,
+    /// A record is in `/run/mlem`.
+    recorded: bool,
     splash: Splash,
     /// What was typed: locked in memory, wiped as the state machine says.
     secret: Box<Passphrase>,
@@ -189,8 +204,18 @@ impl Daemon {
         if let Err(e) = memory::lock(secret.memory()) {
             warning!("cannot lock the passphrase's buffer in memory: {e}");
         }
-        let (keymap, config) = read_bundle();
+        let (keymap, config, pictures) = read_bundle();
         let keys = Keys::new(keymap);
+        let handoff = Handoff::read(&sys, pictures, &config);
+        let mut outputs = Outputs::default();
+        // Until an output says what is lit, a dark one takes Catnip's mode.
+        if let Some(mode) = handoff.catnip_mode() {
+            outputs.keep_size(mode);
+        }
+        // One left by an earlier mlemd of this boot is about nothing now.
+        if let Err(e) = record::remove(&run) {
+            warning!("handoff record: {e}");
+        }
         let uevents = Uevents::open()?;
         let agent = Agent::new(&run)?;
         // Before systemd hears that Mlem is ready: units ordered after it
@@ -215,6 +240,7 @@ impl Daemon {
         Ok(Self {
             dev,
             proc,
+            run,
             poller,
             signals,
             vt_signals,
@@ -224,10 +250,14 @@ impl Daemon {
             notifier,
             watchdog,
             vt,
-            outputs: Outputs::default(),
+            outputs,
             keyboards: Keyboards::default(),
             keys,
             plain: Plain::with(&config),
+            handoff,
+            views: Vec::new(),
+            record: config.handoff.record,
+            recorded: false,
             splash: Splash::new(),
             secret,
             typing: None,
@@ -417,9 +447,7 @@ impl Daemon {
                             warning!("card {name}: {e}");
                         }
                         self.unready.retain(|(unready, _, _)| *unready != name);
-                        for id in added {
-                            self.feed(Event::OutputAdded(id));
-                        }
+                        self.added(added);
                     }
                     Err(e) => self.not_added(name, &e),
                 }
@@ -428,6 +456,7 @@ impl Daemon {
                 self.unready.retain(|(unready, _, _)| *unready != name);
                 if let Some((_, removed)) = self.outputs.remove_card(&name) {
                     for id in removed {
+                        self.views.retain(|(view, _)| *view != id);
                         self.feed(Event::OutputRemoved(id));
                     }
                 }
@@ -435,11 +464,10 @@ impl Daemon {
             (Change::Changed, Device::Card(name)) => {
                 let (added, removed) = self.outputs.rescan(&name);
                 for id in removed {
+                    self.views.retain(|(view, _)| *view != id);
                     self.feed(Event::OutputRemoved(id));
                 }
-                for id in added {
-                    self.feed(Event::OutputAdded(id));
-                }
+                self.added(added);
             }
             (Change::Added, Device::Input(name)) => {
                 let token = self.next_token;
@@ -461,6 +489,23 @@ impl Daemon {
                 self.keyboards.remove(&name);
             }
             (Change::Changed, Device::Input(_)) => {}
+        }
+    }
+
+    /// New outputs. The first that are found decide the bridge frame, with
+    /// the mode that is lit (docs/design/handoff.md, "The bridge frame"). A
+    /// dark one gets the bridge frame at once: a driver that took over from
+    /// simpledrm left it off, and it shows nothing until Mlem draws.
+    fn added(&mut self, added: Vec<Added>) {
+        if !added.is_empty() && !self.handoff.decided() {
+            let lit = added.iter().find(|output| !output.dark).map(|output| output.size);
+            self.handoff.decide(lit);
+        }
+        for output in added {
+            self.feed(Event::OutputAdded(output.id));
+            if output.dark {
+                self.feed(Event::OutputDark(output.id));
+            }
         }
     }
 
@@ -581,12 +626,27 @@ impl Daemon {
             Action::Hold => self.hold(),
             Action::LetGo { console } => self.let_go(console),
             Action::Draw { output, view } => {
+                let Some(size) = self.outputs.size(output) else {
+                    self.queue.push_back(Event::OutputRemoved(output));
+                    return;
+                };
                 let echoed = view.prompt.as_ref().filter(|prompt| prompt.echo).map(|_| self.secret.as_str());
-                let plain = &self.plain;
-                match self.outputs.draw(output, clock::monotonic(), |canvas| plain.paint(canvas, &view, echoed)) {
+                let (plain, bridge) = (&self.plain, self.handoff.on(size));
+                let drawn = self.outputs.draw(output, clock::monotonic(), |canvas| {
+                    plain.paint(canvas, &view, echoed, bridge);
+                });
+                match drawn {
                     Ok(true) => self.queue.push_back(Event::Flipped(output)),
                     Ok(false) => {}
-                    Err(()) => self.queue.push_back(Event::OutputRemoved(output)),
+                    Err(()) => {
+                        self.views.retain(|(id, _)| *id != output);
+                        self.queue.push_back(Event::OutputRemoved(output));
+                        return;
+                    }
+                }
+                match self.views.iter_mut().find(|(id, _)| *id == output) {
+                    Some((_, shown)) => *shown = view,
+                    None => self.views.push((output, view)),
                 }
             }
             Action::Secret(SecretEdit::Insert) => {
@@ -608,7 +668,11 @@ impl Daemon {
             },
             Action::Reply { connection, reply } => self.plymouth.reply(connection, reply, &self.secret),
             Action::Deactivate { console } => self.deactivate(console),
-            Action::Close => self.outputs.close_all(true),
+            Action::Close => {
+                self.outputs.close_all(true);
+                self.views.clear();
+                self.forget_record();
+            }
             Action::AllowSwitch => {
                 self.holding = false;
                 self.outputs.master(false);
@@ -645,6 +709,7 @@ impl Daemon {
                 }
             }
             Action::Exit => {
+                self.forget_record();
                 let _ = self.notifier.stopping();
                 self.exit = true;
             }
@@ -654,6 +719,8 @@ impl Daemon {
     /// The VT first, so that nothing of the console is seen from now on;
     /// then master of every card, then the keyboards.
     fn hold(&mut self) {
+        // After `reactivate`, the display manager has let go of the screen.
+        self.forget_record();
         if let Some(vt) = &self.vt {
             let result = vt.set_switching(Some(self.vt_signals)).and_then(|()| vt.set_display(Display::Graphics));
             match result {
@@ -675,23 +742,72 @@ impl Daemon {
         self.holding = false;
         self.grab(false);
         self.outputs.close_all(true);
+        self.views.clear();
         self.outputs.master(false);
         self.vt_after(console);
     }
 
     /// `plymouth deactivate` or `hide-splash`: as [`Self::let_go`], but the
     /// buffers are kept, to be shown again (docs/design/handoff.md, rule 7).
-    /// The cards and the VT are given up before the answer, the keyboards
-    /// after it: letting go of a grab waits for the kernel's RCU, some 13 ms
-    /// for each keyboard *(VM)*, and the display manager needs only the
-    /// cards to go on.
+    /// The frame on its way reaches the screen first. The cards and the VT
+    /// are given up before the answer, the keyboards after it: letting go
+    /// of a grab waits for the kernel's RCU, some 13 ms for each keyboard
+    /// *(VM)*, and the display manager needs only the cards to go on. For
+    /// `deactivate`, the handoff record is written before the answer too.
     fn deactivate(&mut self, console: bool) {
         if self.holding {
             self.holding = false;
+            for id in self.outputs.finish_flips(FINISH_FLIPS) {
+                self.queue.push_back(Event::Flipped(id));
+            }
             self.outputs.master(false);
             self.ungrab_after = true;
         }
         self.vt_after(console);
+        if !console && self.record {
+            self.write_record();
+        }
+    }
+
+    /// What every output shows, drawn again into memory, and the bridge
+    /// frame under it. Drawn again, not read back: reading a buffer the
+    /// card maps write-combined is slow, and an answer that is shown as it
+    /// is typed stays out of the file.
+    fn write_record(&mut self) {
+        let started = clock::monotonic();
+        let mut outputs = Vec::new();
+        for (id, connector, size) in self.outputs.shown() {
+            let view = self.views.iter().find(|(shown, _)| *shown == id).map(|(_, view)| view.clone());
+            let (width, height) = size;
+            let pitch = width as usize * 4;
+            let mut pixels = vec![0; pitch * height as usize];
+            let canvas = kms::Canvas { pixels: &mut pixels, width, height, pitch };
+            self.plain.paint(canvas, &view.unwrap_or_default(), None, self.handoff.on(size));
+            let output = RecordedOutput { connector, mode: size, frame: None, bridge: self.handoff.bridge() };
+            outputs.push((output, id.0, pixels));
+        }
+        if outputs.is_empty() {
+            return;
+        }
+        let count = outputs.len();
+        match record::write(&self.run, outputs) {
+            Ok(frames) => {
+                self.recorded = true;
+                let after = clock::monotonic().saturating_sub(started);
+                info!("handoff record: {count} outputs, {frames} frames, in {} ms", after.as_millis());
+            }
+            Err(e) => warning!("handoff record: {e}"),
+        }
+    }
+
+    /// Deletes the handoff record, if there is one.
+    fn forget_record(&mut self) {
+        if std::mem::take(&mut self.recorded) {
+            match record::remove(&self.run) {
+                Ok(()) => info!("handoff record deleted"),
+                Err(e) => warning!("handoff record: {e}"),
+            }
+        }
     }
 
     /// With `console`, the VT shows text again. Without, it keeps graphics
@@ -736,23 +852,26 @@ fn described(event: &Event) -> String {
     }
 }
 
-/// The keymap, the Compose table and the settings from the bundle. Without
-/// a bundle, or with a broken one, the keyboard is a US one, and every
-/// setting has its default.
-fn read_bundle() -> (Keymap, Config) {
+/// The bundle's pictures for the bridge frame, each by the SHA-256 of its file.
+type Pictures = Vec<([u8; 32], Vec<u8>)>;
+
+/// The keymap, the Compose table, the settings and the pictures from the
+/// bundle. Without a bundle, or with a broken one, the keyboard is a US
+/// one, and every setting has its default.
+fn read_bundle() -> (Keymap, Config, Pictures) {
     let bytes =
         match std::fs::File::open(BUNDLE).and_then(|file| mlem_sys::dir::read_at_most(&file, BUNDLE_LIMIT as usize)) {
             Ok(bytes) => bytes,
             Err(e) => {
                 warning!("no bundle at {BUNDLE}: {e}");
-                return (Keymap::default(), Config::default());
+                return (Keymap::default(), Config::default(), Vec::new());
             }
         };
     let index = match Index::parse(&bytes, bytes.len() as u64) {
         Ok(index) => index,
         Err(problem) => {
             warning!("the bundle at {BUNDLE} is not used: {problem}");
-            return (Keymap::default(), Config::default());
+            return (Keymap::default(), Config::default(), Vec::new());
         }
     };
     let entry =
@@ -772,5 +891,13 @@ fn read_bundle() -> (Keymap, Config) {
         compose: entry(bundle::names::COMPOSE),
         compose_locale: text(bundle::names::COMPOSE_LOCALE),
     };
-    (keymap, config)
+    let pictures = index
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let sha = mlem_core::sha256::from_hex(entry.name.strip_prefix(bundle::names::HANDOFF)?)?;
+            Some((sha, bytes[entry.offset as usize..][..entry.length as usize].to_vec()))
+        })
+        .collect();
+    (keymap, config, pictures)
 }

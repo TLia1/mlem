@@ -1,7 +1,7 @@
 //! `mlem bundle`: the one file in the initramfs with what `mlemd` needs
 //! from the system (docs/design/configuration.md, "The bundle"). M1 puts
 //! in the keymap and the Compose table (docs/design/input.md, "Keymap"),
-//! M2 the settings.
+//! M2 the settings, M3 the bridge frame's pictures ([`crate::handoff`]).
 //!
 //! It never fails: an initramfs hook that stops would leave a machine
 //! without an initramfs. Whatever cannot be had is left out, and `mlemd`
@@ -41,9 +41,18 @@ pub struct Made {
     pub notes: Vec<String>,
 }
 
+/// Where Catnip's handoff pictures come from.
+#[derive(Debug, Clone, Default)]
+pub struct Catnip {
+    /// The `catnipctl` to ask.
+    pub catnipctl: String,
+    /// The ESP to ask about, if not the one `catnipctl` finds.
+    pub esp: Option<PathBuf>,
+}
+
 /// Makes the bundle from the settings in `root`/etc, with the keymaps and
-/// Compose tables of this system.
-pub fn make(root: &Path) -> Made {
+/// Compose tables of this system, and Catnip's handoff pictures.
+pub fn make(root: &Path, catnip: &Catnip) -> Made {
     let mut notes = Vec::new();
     let (config, problems) = crate::settings::load(root);
     for problem in &problems {
@@ -90,7 +99,16 @@ pub fn make(root: &Path) -> Made {
         parses
     });
 
+    let pictures = if config.handoff.catnip {
+        crate::handoff::pictures(&catnip.catnipctl, catnip.esp.as_deref(), &mut notes)
+    } else {
+        Vec::new()
+    };
+
     let mut entries: Vec<(&str, &[u8])> = vec![(names::SETTINGS, settings.as_bytes())];
+    for (name, picture) in &pictures {
+        entries.push((name, picture));
+    }
     if let Some(keymap) = &keymap {
         entries.push((names::KEYMAP, keymap.as_bytes()));
         entries.push((names::LAYOUTS, names.layout.as_bytes()));
@@ -328,7 +346,7 @@ mod tests {
         )
         .unwrap();
         fs::write(root.join("etc/locale.conf"), "LANG=fr_FR.UTF-8\n").unwrap();
-        let made = make(&root);
+        let made = make(&root, &Catnip { catnipctl: "/nonexistent/catnipctl".into(), esp: None });
         let index = bundle::Index::parse(&made.bytes, made.bytes.len() as u64).unwrap();
         let entry = |name| {
             let entry = index.get(name)?;

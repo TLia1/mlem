@@ -104,6 +104,11 @@ The picture, from the firmware to the login screen.
 - After `deactivate`, a commit fails with `EACCES` because another process is master. That is not an error (Mrrp's rule 8).
 - A splash that touched the VT after it had let go painted the console over the desktop *(Mrrp, VM)*.
 - BGRT offsets are for the firmware's mode. When Catnip changed the mode, only the variable says where the logo is.
+- A monitor's EDID need not offer the mode the firmware lit: QEMU's at 1920x1080 has no 1280x800. The real driver's output can then only be lit at another size *(VM)*.
+- A PNG with 16 bits a channel, or with `tRNS` outside a palette, is read differently by different decoders. Catnip and `mlem bundle` refuse both alike.
+- `mlem bundle` needs a `catnipctl` that has `handoff`, Catnip's branch's in the VM, and the ESP Catnip reads.
+- The prompt can come a few milliseconds after the real driver's output is lit; the bridge frame there is compared once the prompt has gone *(VM)*.
+- Mrrp waits 2 s for `deactivate`'s answer. After that it says no `quit`, and Mlem stays, deactivated, until `mlem-quit-late.service` *(Mrrp, VM)*.
 
 ## M4 · Themes
 

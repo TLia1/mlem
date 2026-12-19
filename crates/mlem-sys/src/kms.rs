@@ -91,8 +91,12 @@ impl Card {
         }
     }
 
-    /// The connected outputs, with how each is driven now.
-    pub fn heads(&self) -> io::Result<Vec<Head>> {
+    /// The connected outputs, with how each is driven now. A dark output
+    /// is given a mode of the size `keep`, if it has one: the size the
+    /// firmware and Catnip left, which the real driver's output should keep
+    /// after it has taken over from simpledrm (docs/design/handoff.md, "What
+    /// M1 found"). Otherwise its preferred mode.
+    pub fn heads(&self, keep: Option<(u16, u16)>) -> io::Result<Vec<Head>> {
         let resources = self.resource_handles()?;
         let mut heads: Vec<Head> = Vec::new();
         let simple = self.is_simpledrm();
@@ -132,8 +136,9 @@ impl Card {
                 let modes = info.modes();
                 modes.iter().find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED)).or(modes.first()).copied()
             };
+            let kept = || info.modes().iter().find(|mode| Some(mode.size()) == keep).copied();
             // Rule 2: keep the mode that is lit.
-            let Some(mode) = crtc_info.mode().filter(|_| shows).or_else(preferred) else { continue };
+            let Some(mode) = crtc_info.mode().filter(|_| shows).or_else(kept).or_else(preferred) else { continue };
             let Some(plane) = self.primary_plane(crtc, &resources)? else { continue };
             heads.push(Head { connector: handle, name: info.to_string(), crtc, plane, mode, lit, simple });
         }

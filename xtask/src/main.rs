@@ -5,15 +5,18 @@
 //! cargo xtask probe [--gpu DEVICE…] [QUESTION…]
 //! cargo xtask test  [--gpu DEVICE] [SCENARIO…]
 //! cargo xtask record
+//! cargo xtask golden [--update]
 //! cargo xtask lint
 //! cargo xtask deps
 //! ```
 
 #![forbid(unsafe_code)]
 
+mod chain;
 mod cpio;
 mod deps;
 mod esp;
+mod golden;
 mod initramfs;
 mod kernel;
 mod lines;
@@ -47,7 +50,8 @@ enum Cli {
     /// Each boot leaves its files in target/vm/probe/QUESTION-CARD.
     Probe(ProbeArgs),
     /// Run the scenarios of docs/development/testing.md that Mlem passes so
-    /// far, in the VM: one boot for each, filmed.
+    /// far, in the VM: one boot for each, filmed, but `stall` and
+    /// `hundred-boots`, which boot many times.
     ///
     /// Each boot leaves its files in target/vm/test/SCENARIO, with the film
     /// when it failed; report.txt there has all of it.
@@ -58,6 +62,14 @@ enum Cli {
     ///
     /// Plymouth comes from this computer, which must have it installed.
     Record,
+    /// Draw the bridge frames and compare them with the pictures in
+    /// tests/golden, and Catnip's handoff frames with Mlem's, pixel for
+    /// pixel.
+    Golden {
+        /// Draw the pictures in tests/golden anew, when they are meant to change.
+        #[arg(long)]
+        update: bool,
+    },
     /// rustfmt check, Clippy (warnings denied), `deps`, and no absolute
     /// path in mlemd.
     Lint,
@@ -158,6 +170,7 @@ fn main() -> ExitCode {
         Cli::Probe(args) => probe::run(&args),
         Cli::Test(args) => scenarios::run(&args),
         Cli::Record => record::run(),
+        Cli::Golden { update } => golden::run(update),
         Cli::Lint => lint(),
         Cli::Deps => deps::check(),
     };

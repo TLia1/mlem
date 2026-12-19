@@ -26,7 +26,7 @@ pub const VERSION: u32 = 1;
 /// No index is larger: a few dozen entries.
 pub const INDEX_LIMIT: usize = 64 * 1024;
 
-/// Names of the entries M1 writes and reads.
+/// Names of the entries `mlem bundle` writes and `mlemd` reads.
 pub mod names {
     /// The settings, checked, as `Config::to_toml` writes them.
     pub const SETTINGS: &str = "settings.toml";
@@ -38,6 +38,9 @@ pub mod names {
     pub const COMPOSE: &str = "compose";
     /// The locale it is for, such as `fr_FR.UTF-8`.
     pub const COMPOSE_LOCALE: &str = "compose-locale";
+    /// Catnip's handoff pictures, decoded (`Picture::to_bundle`), each
+    /// named by the SHA-256 of its file in hex after this.
+    pub const HANDOFF: &str = "handoff/";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

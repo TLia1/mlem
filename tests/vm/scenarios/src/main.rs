@@ -22,6 +22,13 @@
 //! ran ID STATUS HEX         after run: plymouth's exit status, and what it printed
 //! vt N text|graphics        after vt: the VT in front, and its mode
 //! quit-released             after release-quit
+//! loaded MODULE             after modprobe MODULE
+//! cat PATH HEX              after cat PATH: the file's bytes
+//! record HEX                after watch-record, when /run/mlem/handoff.toml
+//!                           appears: its bytes
+//! record-file NAME SIZE     then each file beside it, with its size
+//! record-gone               when it goes again
+//! stalled NAME PID MS       after stall: NAME was stopped for MS ms, and goes on
 //! log LINE                  after journal or mlem-log, one for each line of the
 //!                           boot's journal, or of mlem.service's
 //! logged                    the end of those
@@ -31,8 +38,11 @@
 //! and does what xtask says: `kill-mlemd`, `stop-mlemd`, `find-mlemd`, `mlemd-memory`,
 //! `leds`, `show-mlem`, `show UNIT`, `ask ID`, `journal`, `mlem-log`, `vt`,
 //! `release-quit` (plymouth-quit.service may go on: the VM's generator holds
-//! it until then), and `run ID ARGUMENTS`, with the arguments of `plymouth`
-//! after tabs. It is static, so that it goes on after the switch to the real
+//! it until then), `run ID ARGUMENTS`, with the arguments of `plymouth`
+//! after tabs, `modprobe MODULE`, `cat PATH`, `watch-record`, and
+//! `stall WHEN NAME MS`: when a process WHEN starts (`now` for at once),
+//! stop the process NAME for MS milliseconds (docs/development/testing.md,
+//! `stall`). It is static, so that it goes on after the switch to the real
 //! root, when the initramfs's libraries are gone.
 
 mod port;
@@ -156,7 +166,7 @@ fn obey(port: &Port, command: &str) -> Result<()> {
             thread::spawn(move || match Command::new("plymouth").args(&arguments).output() {
                 Ok(out) => {
                     let printed: Vec<u8> = out.stdout.iter().chain(&out.stderr).copied().collect();
-                    let hex: String = printed.iter().map(|byte| format!("{byte:02x}")).collect();
+                    let hex = hex(&printed);
                     let status = out.status.code().unwrap_or(-1);
                     port.say(&format!("ran {id} {status} {hex}"));
                 }
@@ -173,6 +183,38 @@ fn obey(port: &Port, command: &str) -> Result<()> {
         ("vt", _) => {
             let (number, graphics) = vt_in_front()?;
             port.say(&format!("vt {number} {}", if graphics { "graphics" } else { "text" }));
+            Ok(())
+        }
+        ("modprobe", module) => {
+            let status = Command::new("modprobe").arg(module).status().context("running modprobe")?;
+            if !status.success() {
+                bail!("modprobe {module} failed ({status})");
+            }
+            port.say(&format!("loaded {module}"));
+            Ok(())
+        }
+        ("cat", path) => {
+            let bytes = fs::read(path).with_context(|| format!("reading {path}"))?;
+            port.say(&format!("cat {path} {}", hex(&bytes)));
+            Ok(())
+        }
+        ("watch-record", _) => {
+            let port = port.clone();
+            thread::spawn(move || watch_record(&port));
+            Ok(())
+        }
+        ("stall", rest) => {
+            let mut words = rest.split(' ');
+            let (Some(when), Some(name), Some(ms)) = (words.next(), words.next(), words.next()) else {
+                bail!("stall WHEN NAME MS");
+            };
+            let ms: u64 = ms.parse().context("MS")?;
+            let (port, when, name) = (port.clone(), when.to_owned(), name.to_owned());
+            thread::spawn(move || {
+                if let Err(e) = stall(&port, &when, &name, ms) {
+                    port.say(&format!("error stall: {e:#}"));
+                }
+            });
             Ok(())
         }
         _ => bail!("no such command"),
@@ -214,14 +256,72 @@ fn signal_mlemd(port: &Port, signal: Signal) -> Result<()> {
 
 /// The process whose `argv[0]` is `@mlemd`.
 fn find_mlemd() -> Result<i32> {
-    for entry in fs::read_dir("/proc")?.flatten() {
+    find("mlemd").context("no process @mlemd")
+}
+
+/// A process whose `argv[0]` is NAME, `@NAME`, or a path that ends in `/NAME`.
+fn find(name: &str) -> Option<i32> {
+    for entry in fs::read_dir("/proc").ok()?.flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else { continue };
         let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
-        if cmdline.split(|byte| *byte == 0).next() == Some(b"@mlemd") {
-            return Ok(pid);
+        let first = cmdline.split(|byte| *byte == 0).next().unwrap_or_default();
+        let first = String::from_utf8_lossy(first);
+        let base = first.rsplit('/').next().unwrap_or_default();
+        if base == name || first.strip_prefix('@') == Some(name) {
+            return Some(pid);
         }
     }
-    bail!("no process @mlemd")
+    None
+}
+
+/// When WHEN starts, NAME is stopped for MS milliseconds, then goes on.
+/// Both are looked for every millisecond, for up to two minutes.
+fn stall(port: &Port, when: &str, name: &str, ms: u64) -> Result<()> {
+    let wait_for = |name: &str| -> Result<i32> {
+        for _ in 0..120_000 {
+            if let Some(pid) = find(name) {
+                return Ok(pid);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        bail!("no process {name} in two minutes")
+    };
+    if when != "now" {
+        wait_for(when)?;
+    }
+    let pid = wait_for(name)?;
+    let process = Pid::from_raw(pid).context("PID 0")?;
+    rustix::process::kill_process(process, Signal::STOP)?;
+    thread::sleep(Duration::from_millis(ms));
+    rustix::process::kill_process(process, Signal::CONT)?;
+    port.say(&format!("stalled {name} {pid} {ms}"));
+    Ok(())
+}
+
+/// Says what `/run/mlem` holds while the handoff record is there, looking
+/// every 2 ms: mlemd writes it at `deactivate`, and deletes it at `quit`.
+fn watch_record(port: &Port) {
+    const RECORD: &str = "/run/mlem/handoff.toml";
+    loop {
+        // After the switch to the real root, /run is the same: systemd moves it.
+        if let Ok(bytes) = fs::read(RECORD) {
+            port.say(&format!("record {}", hex(&bytes)));
+            for entry in fs::read_dir("/run/mlem").into_iter().flatten().flatten() {
+                let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+                port.say(&format!("record-file {} {size}", entry.file_name().to_string_lossy()));
+            }
+            while fs::metadata(RECORD).is_ok() {
+                thread::sleep(Duration::from_millis(2));
+            }
+            port.say("record-gone");
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The lights of every keyboard, as the kernel has them (`EVIOCGLED`).
@@ -263,8 +363,7 @@ fn watch_requests(port: &Port) {
                     let text = String::from_utf8_lossy(&bytes);
                     let message = text.lines().find_map(|line| line.strip_prefix("Message=")).unwrap_or("");
                     port.say(&format!("asked {name} {message}"));
-                    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-                    port.say(&format!("file {name} {hex}"));
+                    port.say(&format!("file {name} {}", hex(&bytes)));
                 }
                 now.insert(name);
             }

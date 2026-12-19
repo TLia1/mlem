@@ -84,6 +84,29 @@ impl Dir {
         Ok(())
     }
 
+    /// Puts `from` in the place of `to`, at once: a reader finds the old
+    /// file or the new one, never half of one.
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        rustix::fs::renameat(&self.fd, from, &self.fd, to).map_err(|e| named(e.into(), to))
+    }
+
+    /// Removes a file under this one. One that is not there is no error.
+    pub fn remove(&self, name: &str) -> io::Result<()> {
+        match rustix::fs::unlinkat(&self.fd, name, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
+            Err(e) => Err(named(e.into(), name)),
+        }
+    }
+
+    /// Removes an empty directory under this one. One that is not there,
+    /// or not empty, is left.
+    pub fn remove_dir(&self, name: &str) -> io::Result<()> {
+        match rustix::fs::unlinkat(&self.fd, name, AtFlags::REMOVEDIR) {
+            Ok(()) | Err(Errno::NOENT | Errno::NOTEMPTY) => Ok(()),
+            Err(e) => Err(named(e.into(), name)),
+        }
+    }
+
     /// The whole of a small file, at most `limit` bytes of it.
     pub fn read(&self, name: &str, limit: usize) -> io::Result<Vec<u8>> {
         let file = self.file(name, Access::Read)?;
@@ -226,6 +249,26 @@ mod tests {
         assert!(sub.exists("ask.1") && !sub.exists("ask.2"));
         std::os::unix::fs::symlink("ask.1", path.join("systemd/ask-password/link")).unwrap();
         assert!(sub.file("link", Access::Read).is_err(), "a link is not followed");
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn renames_and_removes() {
+        let (path, dir) = scratch("rename");
+        dir.create_dirs("mlem", 0o755).unwrap();
+        let sub = dir.dir("mlem").unwrap();
+        sub.write("record.new", b"new", 0o644).unwrap();
+        sub.write("record", b"old", 0o644).unwrap();
+        sub.rename("record.new", "record").unwrap();
+        assert_eq!(sub.names().unwrap(), ["record"]);
+        assert_eq!(sub.read("record", 10).unwrap(), b"new");
+        dir.remove_dir("mlem").unwrap();
+        assert!(dir.exists("mlem"), "not empty: left");
+        sub.remove("record").unwrap();
+        sub.remove("record").unwrap();
+        dir.remove_dir("mlem").unwrap();
+        dir.remove_dir("mlem").unwrap();
+        assert!(!dir.exists("mlem"));
         std::fs::remove_dir_all(&path).unwrap();
     }
 

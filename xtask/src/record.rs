@@ -74,6 +74,8 @@ pub fn run() -> Result<()> {
         snapshot: true,
         paused: false,
         vconsole: None,
+        catnip_settings: String::new(),
+        catnip_pictures: true,
     };
     let mut running = vm.prepare(&dir, false)?.start()?;
     let result = record(&mut running);

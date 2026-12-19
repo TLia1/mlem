@@ -65,6 +65,31 @@ fn draws_nothing_until_there_is_a_prompt() {
 }
 
 #[test]
+fn an_output_that_shows_nothing_gets_the_bridge_frame() {
+    // simpledrm's output is lit: nothing is drawn. The real driver's is
+    // dark: the bridge frame, an empty view, at once, and once.
+    let mut splash = Splash::new();
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    splash.on(Event::Started, at(0));
+    splash.on(Event::OutputRemoved(OutputId(1)), at(5));
+    assert!(draws(&splash.on(Event::OutputAdded(OutputId(2)), at(6))).is_empty());
+    let actions = splash.on(Event::OutputDark(OutputId(2)), at(6));
+    assert_eq!(draws(&actions), [&View::default()]);
+    assert!(draws(&splash.on(Event::Flipped(OutputId(2)), at(7))).is_empty());
+    // A prompt over it, and the bridge frame again when it has gone.
+    let actions = splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(8));
+    assert!(draws(&actions)[0].prompt.is_some());
+    splash.on(Event::Flipped(OutputId(2)), at(9));
+    let actions = splash.on(Event::Withdrawn { file: "ask.1".to_owned() }, at(10));
+    assert_eq!(draws(&actions), [&View::default()]);
+    // Before Mlem holds the display, it waits.
+    let mut splash = Splash::new();
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    assert!(splash.on(Event::OutputDark(OutputId(1)), at(0)).is_empty());
+    assert_eq!(draws(&splash.on(Event::Started, at(0))), [&View::default()]);
+}
+
+#[test]
 fn waits_for_the_flip_before_drawing_again() {
     let mut splash = prompted();
     assert_eq!(draws(&splash.on(Event::Edit(Edit::Insert), at(1))).len(), 1);
@@ -279,6 +304,7 @@ fn any_event() -> impl Strategy<Value = Event> {
     prop_oneof![
         1 => Just(Event::Started),
         2 => output.clone().prop_map(Event::OutputAdded),
+        1 => output.clone().prop_map(Event::OutputDark),
         1 => output.clone().prop_map(Event::OutputRemoved),
         3 => output.prop_map(Event::Flipped),
         2 => asked,
@@ -327,6 +353,8 @@ struct Model {
     typed: u32,
     flipping: BTreeSet<OutputId>,
     outputs: BTreeSet<OutputId>,
+    /// Outputs that showed nothing when they came.
+    dark: BTreeSet<OutputId>,
     drawn: std::collections::BTreeMap<OutputId, View>,
     asked: bool,
     taken_back: bool,
@@ -346,8 +374,14 @@ proptest! {
             now = now + Duration::from_millis(wait);
             match &event {
                 Event::OutputAdded(id) => { model.outputs.insert(*id); }
+                Event::OutputDark(id) => {
+                    if model.outputs.contains(id) {
+                        model.dark.insert(*id);
+                    }
+                }
                 Event::OutputRemoved(id) => {
                     model.outputs.remove(id);
+                    model.dark.remove(id);
                     model.flipping.remove(id);
                     model.drawn.remove(id);
                 }
@@ -419,7 +453,8 @@ proptest! {
                         prop_assert!(model.held, "drew without the display");
                         prop_assert!(model.outputs.contains(output), "drew on an output that is gone");
                         prop_assert!(model.flipping.insert(*output), "drew while a frame was on its way");
-                        prop_assert!(model.asked || model.taken_back, "drew before there was anything new");
+                        prop_assert!(model.asked || model.taken_back || model.dark.contains(output),
+                            "drew before there was anything new");
                         prop_assert_eq!(drawn, &view, "drew an old view");
                         model.drawn.insert(*output, drawn.clone());
                     }
@@ -490,7 +525,10 @@ proptest! {
                     }
                     match model.drawn.get(output) {
                         Some(drawn) => prop_assert_eq!(drawn, &view, "left an old frame on screen"),
-                        None => prop_assert!(view.is_empty(), "left a prompt undrawn"),
+                        None => {
+                            prop_assert!(view.is_empty(), "left a prompt undrawn");
+                            prop_assert!(!model.dark.contains(output), "left an output dark");
+                        }
                     }
                 }
             }

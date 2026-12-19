@@ -1,15 +1,19 @@
 //! The plain look (docs/design/rendering.md, "The plain look"): what
 //! `mlemd` draws by itself, with an embedded font and no renderer. M1 has
-//! the prompt, M2 Plymouth's messages and the colours of `[plain]`; the
-//! bridge frame and the progress line come with M3.
+//! the prompt, M2 Plymouth's messages and the colours of `[plain]`, M3 the
+//! bridge frame under all of it.
 //!
-//! On black, or `[plain]`'s background: the disk's name, a field with a dot
-//! for each character, and a line under it for a wrong passphrase, Caps
-//! Lock, or the check. Plymouth's messages at the bottom.
+//! On the bridge frame: the disk's name, a field with a dot for each
+//! character, and a line under it for a wrong passphrase, Caps Lock, or the
+//! check. The prompt goes below the bridge frame's picture if it would
+//! cover it, and the picture is left out if there is no room. Plymouth's
+//! messages at the bottom.
 
 use fontdue::{Font, FontSettings};
 use mlem_core::ask::Kind;
 use mlem_core::config::{self, Feedback};
+use mlem_core::handoff;
+use mlem_core::picture::Picture;
 use mlem_core::plain::{DIM, ERROR, Rgb, WARNING, mix};
 use mlem_core::{PromptView, View};
 use mlem_sys::kms::Canvas;
@@ -27,9 +31,12 @@ const DOT: f32 = 4.5;
 const DOT_STEP: f32 = 15.0;
 const GAP: f32 = 18.0;
 
+/// The bridge frame on an output: its colour, and its picture with the
+/// place of its top left corner.
+pub type Bridge<'a> = (Rgb, Option<(&'a Picture, (u32, u32))>);
+
 pub struct Plain {
     font: Font,
-    background: Rgb,
     text: Rgb,
     /// A dot for each character typed.
     dots: bool,
@@ -57,22 +64,67 @@ impl Plain {
         let settings = FontSettings { scale: 40.0, ..FontSettings::default() };
         Self {
             font: Font::from_bytes(FONT, settings).expect("the embedded font is a font"),
-            background: config.plain.background,
             text: config.plain.text,
             dots: config.unlock.feedback == Feedback::Dots,
         }
     }
 
-    /// Draws `view`. `echoed` is what was typed, for a question whose
+    /// Draws `view` over the bridge frame: its colour, and its picture with
+    /// where it goes. `echoed` is what was typed, for a question whose
     /// answer may be shown; it is None for every other.
-    pub fn paint(&self, canvas: Canvas<'_>, view: &View, echoed: Option<&str>) {
+    pub fn paint(&self, canvas: Canvas<'_>, view: &View, echoed: Option<&str>, bridge: Bridge<'_>) {
         let mut frame =
             Frame { pixels: canvas.pixels, width: canvas.width, height: canvas.height, pitch: canvas.pitch };
-        frame.fill(self.background);
+        let (colour, mut picture) = bridge;
+        let mut field_y = None;
         if let Some(prompt) = &view.prompt {
-            self.prompt(&mut frame, prompt, echoed);
+            let middle = self.field_y(&frame, prompt, None);
+            field_y = Some(middle);
+            if let Some((shown, (_, y))) = picture {
+                let (top, bottom) = self.extent(&frame, prompt, middle);
+                let (picture_top, picture_bottom) = (y as f32, (y + shown.height) as f32);
+                if bottom > picture_top && top < picture_bottom {
+                    // Below the picture, or without it.
+                    match Some(self.field_y(&frame, prompt, Some(picture_bottom)))
+                        .filter(|below| self.extent(&frame, prompt, *below).1 <= frame.height as f32)
+                    {
+                        Some(below) => field_y = Some(below),
+                        None => picture = None,
+                    }
+                }
+            }
+        }
+        handoff::paint(colour, picture, frame.pixels, frame.width, frame.height, frame.pitch);
+        if let (Some(prompt), Some(field_y)) = (&view.prompt, field_y) {
+            self.prompt(&mut frame, prompt, echoed, field_y);
         }
         self.messages(&mut frame, &view.messages);
+    }
+
+    /// Where the field's top goes: in the middle of the screen, or, with
+    /// `below`, far enough below that line that the title clears it.
+    fn field_y(&self, frame: &Frame<'_>, prompt: &PromptView, below: Option<f32>) -> f32 {
+        let scale = scale(frame.height);
+        let field_height = FIELD_HEIGHT * scale;
+        let middle = ((frame.height as f32 - field_height) / 2.0).round();
+        match below {
+            None => middle,
+            Some(line) => {
+                let above = self.extent(frame, prompt, 0.0).0;
+                (line + GAP * scale - above).round()
+            }
+        }
+    }
+
+    /// The top and the bottom of the prompt, title to last note, with its
+    /// field's top at `field_y`.
+    fn extent(&self, frame: &Frame<'_>, prompt: &PromptView, field_y: f32) -> (f32, f32) {
+        let scale = scale(frame.height);
+        let (title_size, body_size) = (TITLE * scale, BODY * scale);
+        let top = field_y - GAP * scale - self.line_height(body_size) - self.line_height(title_size);
+        let notes = notes(prompt).len() as f32;
+        let bottom = field_y + FIELD_HEIGHT * scale + GAP * scale + notes * self.line_height(body_size) * 1.3;
+        (top, bottom)
     }
 
     /// The newest at the bottom, the older ones above it.
@@ -86,32 +138,19 @@ impl Plain {
         }
     }
 
-    fn prompt(&self, frame: &mut Frame<'_>, prompt: &PromptView, echoed: Option<&str>) {
+    fn prompt(&self, frame: &mut Frame<'_>, prompt: &PromptView, echoed: Option<&str>, field_y: f32) {
         let scale = scale(frame.height);
-        let (width, height) = (frame.width as f32, frame.height as f32);
+        let width = frame.width as f32;
         let field_width = (FIELD_WIDTH * scale).min(width - 2.0 * GAP * scale);
         let field_height = FIELD_HEIGHT * scale;
         let title_size = TITLE * scale;
         let body_size = BODY * scale;
 
         let title = title(prompt);
-        let mut notes: Vec<(String, Rgb)> = Vec::new();
-        if prompt.checking {
-            notes.push(("Checking…".to_owned(), DIM));
-        } else if prompt.failed > 0 {
-            notes.push((format!("Wrong {}, try again", noun(prompt.kind)), ERROR));
-        }
-        if prompt.caps_lock {
-            notes.push(("Caps Lock is on".to_owned(), WARNING));
-        }
-        if prompt.waiting > 0 {
-            let disks = if prompt.waiting == 1 { "One more disk waits" } else { "More disks wait" };
-            notes.push((disks.to_owned(), DIM));
-        }
+        let notes = notes(prompt);
 
-        // The field is in the middle; the title above it, the notes below.
+        // The title above the field, the notes below.
         let field_x = ((width - field_width) / 2.0).round();
-        let field_y = ((height - field_height) / 2.0).round();
         let title_y = field_y - GAP * scale - self.line_height(body_size) - self.descent(title_size);
         self.text_centred(frame, &title, title_size, title_y, width, self.text);
         let label = label(prompt);
@@ -225,6 +264,24 @@ impl Plain {
     }
 }
 
+/// The lines under the field, with their colours.
+fn notes(prompt: &PromptView) -> Vec<(String, Rgb)> {
+    let mut notes: Vec<(String, Rgb)> = Vec::new();
+    if prompt.checking {
+        notes.push(("Checking…".to_owned(), DIM));
+    } else if prompt.failed > 0 {
+        notes.push((format!("Wrong {}, try again", noun(prompt.kind)), ERROR));
+    }
+    if prompt.caps_lock {
+        notes.push(("Caps Lock is on".to_owned(), WARNING));
+    }
+    if prompt.waiting > 0 {
+        let disks = if prompt.waiting == 1 { "One more disk waits" } else { "More disks wait" };
+        notes.push((disks.to_owned(), DIM));
+    }
+    notes
+}
+
 /// The disk's name, or systemd's question without its colon.
 fn title(prompt: &PromptView) -> String {
     match &prompt.target {
@@ -273,15 +330,6 @@ struct Frame<'a> {
 }
 
 impl Frame<'_> {
-    fn fill(&mut self, colour: Rgb) {
-        let pixel = [colour.2, colour.1, colour.0, 0];
-        for row in self.pixels.chunks_mut(self.pitch).take(self.height as usize) {
-            for chunk in row[..self.width as usize * 4].as_chunks_mut::<4>().0 {
-                *chunk = pixel;
-            }
-        }
-    }
-
     /// Puts `colour` over the pixel with `alpha` of 255.
     fn blend(&mut self, x: i64, y: i64, colour: Rgb, alpha: u8) {
         if alpha == 0 || x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
@@ -353,10 +401,14 @@ mod tests {
     }
 
     fn paint_with(plain: &Plain, width: u32, height: u32, view: &View) -> Vec<u8> {
+        paint_on(plain, width, height, view, (BACKGROUND, None))
+    }
+
+    fn paint_on(plain: &Plain, width: u32, height: u32, view: &View, bridge: Bridge<'_>) -> Vec<u8> {
         let pitch = width as usize * 4 + 64;
         let mut pixels = vec![0x5a; pitch * height as usize];
         let canvas = Canvas { pixels: &mut pixels, width, height, pitch };
-        plain.paint(canvas, view, None);
+        plain.paint(canvas, view, None, bridge);
         pixels
     }
 
@@ -395,14 +447,37 @@ mod tests {
         let (width, height) = (1024, 768);
         let pitch = width as usize * 4 + 64;
         let mut config = config::Config::default();
-        config.plain.background = Rgb(10, 20, 30);
         config.plain.text = Rgb(200, 100, 50);
         config.unlock.feedback = Feedback::None;
         let plain = Plain::with(&config);
         let count = |frame: &[u8]| pixels(frame, width, pitch).filter(|colour| *colour == Rgb(200, 100, 50)).count();
-        let none = paint_with(&plain, width, height, &view(0));
+        let none = paint_on(&plain, width, height, &view(0), (Rgb(10, 20, 30), None));
         assert!(pixels(&none, width, pitch).any(|colour| colour == Rgb(10, 20, 30)));
         assert_eq!(count(&none), count(&paint_with(&plain, width, height, &view(5))), "no dots");
+    }
+
+    #[test]
+    fn the_prompt_goes_below_the_bridge_frames_picture() {
+        let (width, height) = (1280, 800);
+        let pitch = width as usize * 4 + 64;
+        // The firmware's logo in the middle, where the field would be.
+        let logo = Picture::new(200, 200, [12, 34, 56, 255].repeat(200 * 200)).unwrap();
+        let at = (540, 300);
+        let frame = paint_on(&Plain::new(), width, height, &view(3), (BACKGROUND, Some((&logo, at))));
+        let colours: Vec<Rgb> = pixels(&frame, width, pitch).collect();
+        let logo_pixels = colours.iter().filter(|colour| **colour == Rgb(12, 34, 56)).count();
+        assert_eq!(logo_pixels, 200 * 200, "the logo is whole");
+        let rows_with_text: Vec<usize> =
+            (0..height as usize).filter(|y| colours[y * width as usize..][..width as usize].contains(&TEXT)).collect();
+        assert!(rows_with_text.iter().all(|y| *y >= 500), "text from row {}", rows_with_text[0]);
+        // On a small screen there is no room below it: the logo goes.
+        let frame = paint_on(&Plain::new(), 640, 480, &view(3), (BACKGROUND, Some((&logo, (220, 140)))));
+        assert!(pixels(&frame, 640, 640 * 4 + 64).all(|colour| colour != Rgb(12, 34, 56)));
+        // Without a prompt, the bridge frame alone.
+        let frame = paint_on(&Plain::new(), width, height, &View::default(), (Rgb(1, 2, 3), Some((&logo, at))));
+        let colours: Vec<Rgb> = pixels(&frame, width, pitch).collect();
+        assert_eq!(colours.iter().filter(|colour| **colour == Rgb(12, 34, 56)).count(), 200 * 200);
+        assert_eq!(colours.iter().filter(|colour| **colour == Rgb(1, 2, 3)).count(), 1280 * 800 - 200 * 200);
     }
 
     #[test]

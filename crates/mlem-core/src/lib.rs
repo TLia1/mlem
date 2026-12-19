@@ -6,7 +6,8 @@
 //! It opens no file and makes no system call, so all of it runs in tests.
 //! M1 has the state machine with the plain look's events, the ask files,
 //! the kernel's uevents, the bundle's format and the passphrase's buffer.
-//! M2 adds Plymouth's protocol and its command.
+//! M2 adds Plymouth's protocol and its command; M3 the bridge frame, with
+//! Catnip's variable, the firmware's logo and the handoff record.
 
 #![forbid(unsafe_code)]
 
@@ -14,9 +15,12 @@ pub mod ask;
 pub mod bundle;
 pub mod config;
 pub mod env_file;
+pub mod handoff;
+pub mod picture;
 pub mod plain;
 pub mod plymouth;
 pub mod secret;
+pub mod sha256;
 pub mod splash;
 pub mod sysrq;
 pub mod uevent;

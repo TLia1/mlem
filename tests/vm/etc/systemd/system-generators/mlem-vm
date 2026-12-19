@@ -63,11 +63,16 @@ TimeoutStartSec=infinity
 UNIT
 fi
 
-# This computer's Mrrp as the display manager, for to-mrrp: it says
-# deactivate and quit through /usr/bin/plymouth, as with Plymouth.
-if [ "$scenario" = to-mrrp ] && [ -e "$units/mrrp.service" ]; then
-    ln -sf "$units/mrrp.service" "$normal/display-manager.service"
-fi
+# This computer's Mrrp as the display manager, for to-mrrp, stall and
+# hundred-boots: it says deactivate and quit through /usr/bin/plymouth, as
+# with Plymouth.
+case "$scenario" in
+to-mrrp | stall | hundred-boots)
+    if [ -e "$units/mrrp.service" ]; then
+        ln -sf "$units/mrrp.service" "$normal/display-manager.service"
+    fi
+    ;;
+esac
 
 cat >"$normal/usr-bin-plymouth.mount" <<UNIT
 # /usr/bin/plymouth is the run's mlem, as the package's link would be.

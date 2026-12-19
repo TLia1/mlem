@@ -44,3 +44,17 @@ path = "targets/plymouth.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "handoff_variable"
+path = "targets/handoff_variable.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bgrt"
+path = "targets/bgrt.rs"
+test = false
+doc = false
+bench = false

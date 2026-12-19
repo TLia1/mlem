@@ -5,7 +5,8 @@
 //!
 //! M1 has the plain look's events: outputs, the VT, keys, password
 //! requests, `SIGTERM`, and time. M2 adds Plymouth's socket
-//! (docs/design/compatibility.md, "The socket").
+//! (docs/design/compatibility.md, "The socket"). M3 adds outputs that show
+//! nothing, which are given the bridge frame (docs/design/handoff.md).
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +59,11 @@ pub enum Event {
     /// The devices that were there at the start have been reported.
     Started,
     OutputAdded(OutputId),
+    /// That output shows nothing: a driver that took over left its CRTC
+    /// off. It gets a frame as soon as Mlem holds the display, the bridge
+    /// frame if there is nothing else to show (docs/design/handoff.md,
+    /// "simpledrm and the real driver").
+    OutputDark(OutputId),
     /// It went away, or refused a frame; it keeps what it shows.
     OutputRemoved(OutputId),
     /// The last frame drawn on it is on screen.
@@ -147,7 +153,8 @@ pub enum Action {
     /// Let the buffers that [`Action::Deactivate`] kept go, with `CLOSEFB`,
     /// and touch nothing else: the VT may be somebody else's by now.
     Close,
-    /// Draw this on the output, and commit it.
+    /// Draw this on the output, over the bridge frame, and commit it. An
+    /// empty view is the bridge frame alone.
     Draw {
         output: OutputId,
         view: View,
@@ -257,6 +264,8 @@ struct Output {
     drawn: Option<View>,
     /// A frame is on its way to the screen.
     flipping: bool,
+    /// It showed nothing when it came: it needs a frame, even an empty one.
+    dark: bool,
 }
 
 #[derive(Debug)]
@@ -348,10 +357,15 @@ impl Splash {
             }
             Event::OutputAdded(id) => {
                 if !self.outputs.iter().any(|output| output.id == id) {
-                    self.outputs.push(Output { id, drawn: None, flipping: false });
+                    self.outputs.push(Output { id, drawn: None, flipping: false, dark: false });
                 }
                 if self.started && self.display == Display::Free {
                     self.hold(&mut actions);
+                }
+            }
+            Event::OutputDark(id) => {
+                if let Some(output) = self.outputs.iter_mut().find(|output| output.id == id) {
+                    output.dark = true;
                 }
             }
             Event::OutputRemoved(id) => self.outputs.retain(|output| output.id != id),
@@ -788,8 +802,9 @@ impl Splash {
         }
         let view = self.view();
         for output in &mut self.outputs {
-            // Rule 3 (docs/design/handoff.md): nothing is drawn until there is something new.
-            let current = output.drawn.as_ref().map_or(view.is_empty(), |drawn| *drawn == view);
+            // Rule 3 (docs/design/handoff.md): nothing is drawn until there
+            // is something new, or the output shows nothing at all.
+            let current = output.drawn.as_ref().map_or(view.is_empty() && !output.dark, |drawn| *drawn == view);
             if current || output.flipping {
                 continue;
             }

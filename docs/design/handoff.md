@@ -7,7 +7,7 @@ Mlem has two handoffs: it takes a picture over from the boot loader, and it give
 | From | To | Who holds the picture | What can break it |
 | --- | --- | --- | --- |
 | Power-on | Catnip | The firmware, through GOP | Nothing Mlem can change |
-| Catnip's menu, or its hidden fast path | The kernel's EFI stub | Catnip leaves its [handoff frame](#what-catnip-hands-over) | Today Catnip clears the screen to black first |
+| Catnip's menu, or its hidden fast path | The kernel's EFI stub | Catnip leaves its [handoff frame](#what-catnip-hands-over) | A Catnip from before M3, which clears the screen to black |
 | The EFI stub | `simpledrm` | The firmware's framebuffer, untouched | Messages of the stub without `quiet`; a UKI's `.splash` section |
 | `simpledrm` | `mlemd` | Still the same memory | The console taking over on the first line of text |
 | `mlemd` on `simpledrm` | `mlemd` on the real driver | Whatever the driver does when it takes over | A driver that sets a mode when it loads; the kernel's fbdev client, which commits a black frame of its own when the driver arrives *(VM)* |
@@ -120,6 +120,19 @@ With Mlem in Plymouth's place, and this computer's Mrrp as the display manager *
 - **The VT is in text mode when `deactivate` comes**, put there by systemd's console agent while `mlemd` held it. Nothing of the console showed while `mlemd` was DRM master, but in text mode the kernel's fbdev client would draw the console over Mlem's last frame at its next scroll, once nobody is master. Rule 7 sets graphics mode again.
 - **`deactivate` is answered within 1 ms** now that the keyboards are let go of after it. Before, it took 26 ms, as journald stamps `mlemd`'s lines.
 
+### What M3 found
+
+With Catnip's handoff frame, the bridge frame and the scenarios of M3 *(VM)*:
+
+- **The bridge frame is the same, pixel for pixel**, in every mode of `display.handoff`: the camera's picture of Catnip's frame, Catnip's frame drawn by `mlem-core` from its serial event, and `mlemd`'s frame on the real driver are one picture. Without Catnip, OVMF leaves its logo alone on black, where its BGRT says, and `mlemd` draws exactly that.
+- **The monitor's EDID decides whether a mode can be kept.** QEMU's `virtio-gpu` at 1920x1080 offers 25 modes, but not the 1280x800 that OVMF and Catnip use, so its dark output could only be lit at another size. The test VM's monitor now prefers 1280x800, as a laptop's panel prefers the mode its firmware lit. Where the size that is lit is not offered, `mlemd` says so and lights the output at its preferred mode: the picture changes size there, since Mlem does not scale.
+- **The fbdev client drew nothing** when `virtio-gpu` arrived, in any boot of M3, with `mlemd` holding tty1 in graphics mode: the monitor saw its CRTC go from off straight to `mlemd`'s framebuffer, also when the driver was loaded seconds later (`late-gpu`). A prompt half typed on `simpledrm` was on the real driver's output a moment later, the same to the pixel.
+- **The prompt can follow the real driver's output by a few milliseconds.** The bridge frame `mlemd` draws there is then on screen too briefly for a camera that looks every 20 ms; it is compared once the prompt has gone, when it is on screen again.
+- **`deactivate` is answered within 3 ms with the record written.** One 1280x800 frame, 4 MB, takes 2 ms into `/run`.
+- **Stopping a process for 2 s costs time, never the picture.** `mlemd` stopped at its start, at the prompt, at `deactivate` and at `quit`, and `mrrpd` and Mrrp's greeter at their start: every boot reached Mrrp's login screen, with Mlem's last frame on screen until the greeter's first.
+- **Mrrp waits 2 s for `deactivate`'s answer.** Then it kills `plymouth-start.service`, which Mlem is not, starts its greeter anyway, and never says `quit`. Mlem, which answered a millisecond late, stays deactivated, holding nothing, until `mlem-quit-late.service` ends it (rule 9). Whether Mrrp should say `quit` all the same is Mrrp's to decide.
+- **The firmware's logo has colours of the console's palette.** A check for console text has to leave out the pixels of the bridge frame, or it finds text in the logo.
+
 ## Rules
 
 Each rule comes from a failure known from Plymouth, Mrrp or Catnip, or from the kernel's code. M3's scenarios test every one of them.
@@ -161,7 +174,7 @@ sequenceDiagram
 Two things make this seamless rather than only free of gaps:
 
 - **The greeter keeps the mode.** If the mode Mrrp's greeter wants is the one that is lit, its first commit must not ask for a mode-set. It wants the monitor's preferred mode, and when Catnip has set the native one, which is its default, the two are the same.
-- **The handoff record.** When it is deactivated, Mlem writes `/run/mlem/handoff.toml`: for each output, the mode, the bridge frame, and the file with Mlem's last frame, as raw `XRGB8888` beside it. A Mrrp theme can start from that picture and turn it into the login screen. Writing them is one copy of about 8 MB per 1080p output into `/run`, a few milliseconds. `quit` deletes them.
+- **The handoff record.** When it is deactivated, Mlem writes `/run/mlem/handoff.toml`: for each output, the connector, the mode, the bridge frame, and the file with Mlem's last frame, `frame-N.xrgb`, as raw `XRGB8888` beside it. A Mrrp theme can start from that picture and turn it into the login screen. The frames are drawn again into memory for this, not read back from the screen's buffers, which are slow to read, and a typed answer is never in them. The record is readable by everyone, the frames only by root. Writing them is one copy of about 8 MB per 1080p output into `/run`, a few milliseconds, and it is done before `deactivate` is answered. `reactivate`, `quit` and the next start of `mlemd` delete them; `handoff.record = false` turns them off.
 
 GDM, SDDM and LightDM call the same `plymouth` commands, in the same order or nearly, and work the same way. A getty on tty1 gets the console back at `quit`.
 
@@ -179,6 +192,8 @@ At reboot and power-off, `mlem-shutdown.service` starts `mlemd` in the real root
 | Catnip | Read the BGRT from the ACPI tables, for `"firmware"` | The default |
 | Mrrp | Check that the greeter's first commit asks for no mode-set when the lit mode is the one it wants | No black frame at the login screen |
 | Mrrp | Optional: `Mrrp.splash` in the theme interface, from Mlem's handoff record | A login screen that grows out of the splash |
+
+Catnip's four are made in its branch `mlem-handoff` (M3), with the preview's `--handoff` that `cargo xtask golden` uses. Mrrp's are still open.
 
 Nothing in this list makes Catnip or Mrrp depend on Mlem. Without Mlem, Catnip's variable is unread and Mrrp's `Mrrp.splash` is empty.
 

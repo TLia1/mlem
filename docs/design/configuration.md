@@ -64,7 +64,7 @@ One file, `/usr/lib/mlem/bundle` in the initramfs, made by `mlem bundle`. It hol
 - the theme, with what it extends, only the files it uses, and its fonts;
 - the pictures of `[images]`, already scaled for the outputs of earlier boots;
 - the compiled keymap and the Compose table;
-- the handoff pictures: Catnip's, as `catnipctl handoff` names it, and the theme's `logo@2x` and the like;
+- the handoff pictures: Catnip's, as `catnipctl handoff` names them, `logo.png` and `logo@2x.png` and the like, each as `handoff/` and its SHA-256, with `handoff.catnip`. `mlem bundle --catnipctl PATH --esp DIR` asks another `catnipctl`, about another ESP; without Catnip, or with a `catnipctl` that has no `handoff`, the bundle has no picture of Catnip's, and says so;
 - `os-release`, and the translations for the language of `/etc/locale.conf`;
 - the [state](#state) of earlier boots.
 

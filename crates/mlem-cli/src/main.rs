@@ -1,11 +1,14 @@
 //! The `mlem` command, which answers as `plymouth` too
 //! (docs/design/compatibility.md, "The `plymouth` command"). M1 writes
 //! `mlem bundle`; M2 adds the settings, `mlem check`, `mlem quit`,
-//! `mlem wait` and the `plymouth` name.
+//! `mlem wait` and the `plymouth` name; M3 the bridge frame's pictures in
+//! the bundle and `mlem doctor`.
 
 #![forbid(unsafe_code)]
 
 mod bundle;
+mod doctor;
+mod handoff;
 mod plymouth;
 mod settings;
 
@@ -44,9 +47,9 @@ enum Command {
     /// Wait until mlemd has left, as `plymouth --wait` does.
     Wait,
     /// Make the bundle for the initramfs: the settings, the keymap of
-    /// /etc/vconsole.conf and the Compose table of /etc/locale.conf. It
-    /// never fails: what cannot be had is left out, or has its default, and
-    /// is said.
+    /// /etc/vconsole.conf, the Compose table of /etc/locale.conf, and the
+    /// pictures Catnip leaves on screen. It never fails: what cannot be
+    /// had is left out, or has its default, and is said.
     Bundle {
         /// Read the settings from this root's /etc. The keymaps and Compose
         /// tables are this system's.
@@ -55,6 +58,20 @@ enum Command {
         /// Write `bundle` into this folder.
         #[arg(long)]
         out: PathBuf,
+        /// Ask this `catnipctl` which pictures Catnip draws at the handoff.
+        #[arg(long, default_value = "catnipctl")]
+        catnipctl: String,
+        /// The ESP Catnip is on, if not the one `catnipctl` finds.
+        #[arg(long)]
+        esp: Option<PathBuf>,
+    },
+    /// Check what keeps the boot's picture whole and Mlem's place in it:
+    /// the kernel's command line, its configuration, the UKIs on the ESP,
+    /// and what Catnip and the firmware left this boot.
+    Doctor {
+        /// The ESP, if not found among /efi, /boot and /boot/efi.
+        #[arg(long)]
+        esp: Option<PathBuf>,
     },
 }
 
@@ -72,8 +89,9 @@ fn main() -> ExitCode {
         Command::Check { root } => settings::check(&root),
         Command::Quit { retain_splash, after } => plymouth::quit(retain_splash, after),
         Command::Wait => plymouth::wait(),
-        Command::Bundle { root, out } => {
-            let made = bundle::make(&root);
+        Command::Doctor { esp } => doctor::run(esp.as_deref()),
+        Command::Bundle { root, out, catnipctl, esp } => {
+            let made = bundle::make(&root, &bundle::Catnip { catnipctl, esp });
             for note in &made.notes {
                 eprintln!("mlem bundle: {note}");
             }

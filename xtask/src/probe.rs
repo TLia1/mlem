@@ -202,6 +202,8 @@ fn try_boot(boot: &Boot, dir: &Path) -> Result<Seen> {
         snapshot: true,
         paused: true,
         vconsole: None,
+        catnip_settings: String::new(),
+        catnip_pictures: true,
     };
     let mut running = vm.prepare(dir, false)?.start()?;
     let filmed = boot.gpu != Gpu::VirtioVgaGl;

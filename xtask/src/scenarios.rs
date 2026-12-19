@@ -1,10 +1,12 @@
 //! `cargo xtask test`: the scenarios of docs/development/testing.md that M1
-//! and M2 can pass, each a boot of the test VM.
+//! to M3 can pass, each a boot of the test VM, or several for `stall` and
+//! `hundred-boots`. M3's look at the handoff chain too (`chain.rs`).
 //!
 //! Each boot has the camera on the screen, the agent of
 //! `tests/vm/scenarios` in the VM, and QMP's keyboard. The screen is read
 //! by colour: the plain look uses none of the console's palette, so a
-//! pixel of that palette is console text (mlem-core's `plain`). What each
+//! pixel of that palette that was not in Catnip's frame is console text
+//! (mlem-core's `plain`). What each
 //! boot found is printed and kept in `target/vm/test/NAME`, with the film
 //! when it failed; `report.txt` there has all of it.
 
@@ -20,6 +22,7 @@ use clap::ValueEnum;
 use mlem_core::plain::{CONSOLE, ERROR, Rgb, TEXT, WARNING};
 use mlem_vm_camera::{Camera, Film, Picture};
 
+use crate::chain;
 use crate::lines::Lines;
 use crate::vm::{Running, Screen, Splash, Vm};
 use crate::{Gpu, TestArgs, setup, target_dir};
@@ -63,24 +66,104 @@ pub enum Scenario {
     /// console shows a login prompt.
     ToGetty,
     /// This computer's Mrrp follows Mlem: `deactivate` is answered within
-    /// 20 ms, no console text comes before the login screen, and Mlem leaves
-    /// when Mrrp says `quit`. Without the handoff's finer points, which are
-    /// M3's.
+    /// 20 ms, Mlem's last frame stays until the greeter's first, the handoff
+    /// record is there and then gone, and Mlem leaves when Mrrp says `quit`.
     ToMrrp,
+    /// Catnip's `display.handoff = "firmware"`: its frame and Mlem's bridge
+    /// frame are the same, pixel for pixel, until the prompt.
+    CatnipFirmware,
+    /// The same with `display.handoff = "color"` and the test theme.
+    CatnipColor,
+    /// The same with `display.handoff = "image"` and the test theme's picture.
+    CatnipImage,
+    /// Catnip's picture is not in the bundle: the bridge frame is Catnip's
+    /// colour, and the prompt comes over it.
+    CatnipMismatch,
+    /// OVMF starts the kernel itself: the firmware's logo is the bridge frame.
+    NoCatnip,
+    /// Catnip sets 1024x768, not the firmware's mode: Mlem keeps it, and
+    /// gives no lit output a mode-set.
+    ModeChange,
+    /// The real driver is loaded with half the passphrase typed: the picture
+    /// is the same before and after, and the rest of the passphrase unlocks.
+    LateGpu,
+    /// mlemd, mrrpd and Mrrp's greeter, each stopped for 2 s at a step of the
+    /// two handoffs, one boot for each: every boot ends on Mrrp's login
+    /// screen with the disk unlocked.
+    Stall,
+    /// 100 boots to Mrrp's login screen with a passphrase (MLEM_BOOTS=N for
+    /// another number), and never a gap. Not in the default list: it takes
+    /// most of an hour.
+    HundredBoots,
 }
 
 impl Scenario {
     fn name(self) -> String {
         self.to_possible_value().map(|value| value.get_name().to_owned()).unwrap_or_default()
     }
+
+    /// M3's: the handoff chain, with the monitor and the bridge frame's checks.
+    fn chain(self) -> bool {
+        matches!(
+            self,
+            Self::ToMrrp
+                | Self::CatnipFirmware
+                | Self::CatnipColor
+                | Self::CatnipImage
+                | Self::CatnipMismatch
+                | Self::NoCatnip
+                | Self::ModeChange
+                | Self::LateGpu
+                | Self::Stall
+                | Self::HundredBoots
+        )
+    }
+
+    /// Catnip's settings for the scenario, after the VM's own.
+    fn catnip_settings(self) -> String {
+        const THEME: &str = "[display]\ntheme = \"mlem-vm\"\n";
+        match self {
+            Self::CatnipFirmware => "[display]\nhandoff = \"firmware\"\n".to_owned(),
+            Self::CatnipColor => format!("{THEME}handoff = \"color\"\n"),
+            Self::CatnipImage | Self::CatnipMismatch | Self::LateGpu | Self::Stall | Self::HundredBoots => {
+                format!("{THEME}handoff = \"image\"\n")
+            }
+            Self::ModeChange => format!("{THEME}handoff = \"image\"\nresolution = \"1024x768\"\n"),
+            _ => String::new(),
+        }
+    }
 }
+
+/// One boot of a scenario: most have one, `stall` and `hundred-boots` many.
+#[derive(Debug, Clone, Copy)]
+enum Round {
+    One,
+    /// The agent's command that stalls a process.
+    Stall(&'static str),
+    Boot,
+}
+
+/// `stall`'s boots (docs/development/testing.md): each process of the two
+/// handoffs, stopped for 2 s at one of its steps. `at-the-prompt` is sent
+/// when the request comes.
+const STALLS: [(&str, &str); 6] = [
+    ("mlemd-at-start", "stall mlemd mlemd 2000"),
+    ("mlemd-at-the-prompt", "stall now mlemd 2000"),
+    ("mlemd-at-deactivate", "stall mrrpd mlemd 2000"),
+    ("mrrpd-at-start", "stall mrrpd mrrpd 2000"),
+    ("greeter-at-start", "stall mrrp-greeter mrrp-greeter 2000"),
+    ("mlemd-at-quit", "stall mrrp-greeter mlemd 2000"),
+];
 
 /// The plain look draws its text with at least this many pixels.
 const SOME: usize = 40;
 
 pub fn run(args: &TestArgs) -> Result<()> {
-    let scenarios =
-        if args.scenarios.is_empty() { Scenario::value_variants().to_vec() } else { args.scenarios.clone() };
+    let scenarios = if args.scenarios.is_empty() {
+        Scenario::value_variants().iter().copied().filter(|scenario| *scenario != Scenario::HundredBoots).collect()
+    } else {
+        args.scenarios.clone()
+    };
     let dir = target_dir().join("vm/test");
     fs::create_dir_all(&dir)?;
     let mut report = String::new();
@@ -121,9 +204,58 @@ struct Boot {
     notes: String,
     /// Runs of `plymouth` so far.
     runs: u32,
+    /// What the camera saw at Catnip's handoff: its pixels are not console
+    /// text, whatever their colours.
+    handoff_frame: Option<Arc<Picture>>,
 }
 
 fn try_scenario(scenario: Scenario, gpu: Gpu, dir: &Path) -> Result<String> {
+    let rounds: Vec<(String, Round)> = match scenario {
+        Scenario::Stall => STALLS.iter().map(|&(name, command)| (name.to_owned(), Round::Stall(command))).collect(),
+        Scenario::HundredBoots => {
+            let boots = std::env::var("MLEM_BOOTS").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
+            (1..=boots).map(|n| (format!("boot-{n:03}"), Round::Boot)).collect()
+        }
+        _ => return boot_once(scenario, gpu, dir, Round::One),
+    };
+    let mut notes = String::new();
+    let mut failed = Vec::new();
+    let started = Instant::now();
+    for (name, round) in rounds {
+        eprintln!("xtask: test {} {name}", scenario.name());
+        match boot_once(scenario, gpu, &dir.join(&name), round) {
+            Ok(said) if matches!(round, Round::Boot) => {
+                // A line for each boot: when the firmware's logo came, and
+                // Mrrp's login screen.
+                let note = |what: &str| {
+                    said.lines().find(|line| line.contains(what)).map(|line| line.trim_start_matches("- "))
+                };
+                let logo = note("From the firmware's logo").unwrap_or("");
+                let mrrp = note("Mrrp's login screen").unwrap_or("passed");
+                let _ = writeln!(notes, "- {name}: {logo} {mrrp}");
+            }
+            Ok(said) => {
+                let _ = writeln!(notes, "- **{name}**:");
+                for line in said.lines() {
+                    let _ = writeln!(notes, "  {line}");
+                }
+            }
+            Err(e) => {
+                let _ = writeln!(notes, "- **{name}: {e:#}**");
+                failed.push(name);
+            }
+        }
+        if scenario == Scenario::HundredBoots {
+            eprintln!("xtask: {:.0} min so far, {} failed", started.elapsed().as_secs_f64() / 60.0, failed.len());
+        }
+    }
+    if !failed.is_empty() {
+        bail!("{notes}{} boots failed: {}", failed.len(), failed.join(", "));
+    }
+    Ok(notes)
+}
+
+fn boot_once(scenario: Scenario, gpu: Gpu, dir: &Path, round: Round) -> Result<String> {
     let name = scenario.name();
     let gpu = if scenario == Scenario::NoGpu { Gpu::None } else { gpu };
     let mut arguments = vec![format!("mlem.vm.scenario={name}"), "mlem.debug=1".to_owned()];
@@ -141,20 +273,27 @@ fn try_scenario(scenario: Scenario, gpu: Gpu, dir: &Path) -> Result<String> {
         Scenario::Layout => {
             vconsole = Some("XKBLAYOUT=fr,us\nXKBVARIANT=latin9,\nXKBOPTIONS=grp:alt_shift_toggle\n".to_owned());
         }
+        // The real driver waits for the scenario to load it.
+        Scenario::LateGpu => arguments.push(format!("modprobe.blacklist={}", gpu.driver())),
         _ => {}
+    }
+    if scenario.chain() {
+        arguments.push("mlem.vm.monitor".to_owned());
     }
     let filmed = gpu != Gpu::None && gpu != Gpu::VirtioVgaGl;
     let vm = Vm {
         splash: Splash::Mlem,
         screen: Screen::Hidden,
         terminal: false,
-        catnip: true,
+        catnip: scenario != Scenario::NoCatnip,
         gpu,
         arguments,
         probe: true,
         snapshot: true,
         paused: filmed,
         vconsole,
+        catnip_settings: scenario.catnip_settings(),
+        catnip_pictures: scenario != Scenario::CatnipMismatch,
     };
     let mut running = vm.prepare(dir, false)?.start()?;
     let camera = if filmed { Some(Camera::start(running.qmp.clone(), running.started, dir)?) } else { None };
@@ -163,8 +302,8 @@ fn try_scenario(scenario: Scenario, gpu: Gpu, dir: &Path) -> Result<String> {
     }
     let agent = running.probe.clone().context("the VM has no port for the agent")?;
     let serial = running.serial.clone().context("the VM's serial port is not on a socket")?;
-    let mut boot = Boot { running, camera, agent, serial, read: 0, notes: String::new(), runs: 0 };
-    let result = script(scenario, &mut boot);
+    let mut boot = Boot { running, camera, agent, serial, read: 0, notes: String::new(), runs: 0, handoff_frame: None };
+    let result = script(scenario, &mut boot, round);
     // The requests' files as systemd wrote them, for tests/recordings.
     for (_, line) in boot.agent.all() {
         if let Some((name, hex)) = line.strip_prefix("file ").and_then(|rest| rest.split_once(' ')) {
@@ -210,10 +349,26 @@ fn try_scenario(scenario: Scenario, gpu: Gpu, dir: &Path) -> Result<String> {
     }
 }
 
-fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
+fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
+    if let Round::Stall(command) = round
+        && !command.starts_with("stall now ")
+    {
+        // As soon as the agent is there: mlemd may start right after.
+        boot.agent_line(Duration::from_secs(60), |line| line.starts_with("clock ").then_some(()))?;
+        boot.agent.send(command)?;
+    }
     // Catnip hands over in a few seconds, and the request comes a few after.
     let (_, asked_at) = boot.agent_line(Duration::from_secs(60), |line| line.starts_with("asked ").then_some(()))?;
+    if let Round::Stall(command) = round
+        && command.starts_with("stall now ")
+    {
+        boot.agent.send(command)?;
+    }
     let handed = boot.handed_over();
+    boot.handoff_frame = handed.and_then(|at| {
+        let film = boot.camera.as_ref()?.film();
+        film.at(at).map(|frame| film.picture(frame).clone())
+    });
     if scenario == Scenario::NoGpu {
         // The console agent's prompt, on the screenless VT: the keys go there.
         thread::sleep(Duration::from_secs(2));
@@ -227,7 +382,11 @@ fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
         boot.note("The console's prompt took the passphrase; mlemd never took the VT.");
         return Ok(());
     }
-    let prompt = boot.screen(Duration::from_secs(10), "Mlem's prompt", |picture| count(picture, TEXT) > SOME)?;
+    let prompt = boot.screen(
+        Duration::from_secs(if matches!(round, Round::Stall(_)) { 20 } else { 10 }),
+        "Mlem's prompt",
+        |picture| count(picture, TEXT) > SOME,
+    )?;
     boot.snap("prompt")?;
     if prompt > asked_at {
         boot.note(&format!(
@@ -238,8 +397,65 @@ fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
         boot.note("The prompt was on screen before the agent, which looks every 20 ms, saw the request.");
     }
     let mut text_from = None;
+    // Mlem's bridge frame, as the camera saw it before the prompt.
+    let bridge = if scenario.chain() && scenario != Scenario::LateGpu && !matches!(round, Round::Stall(_)) {
+        Some(boot.check_bridge(scenario, prompt)?)
+    } else {
+        None
+    };
+    // Where the monitor stops being looked at, on the camera's clock.
+    let mut monitor_until = None;
 
     match scenario {
+        Scenario::CatnipFirmware
+        | Scenario::CatnipColor
+        | Scenario::CatnipImage
+        | Scenario::CatnipMismatch
+        | Scenario::NoCatnip
+        | Scenario::ModeChange => {
+            boot.unlock(setup::PASSPHRASE)?;
+            let mlem = bridge.as_ref().context("no bridge frame")?;
+            boot.check_bridge_after(scenario, mlem)?;
+        }
+        Scenario::LateGpu => boot.late_gpu()?,
+        Scenario::Stall => {
+            let greeter = boot.until_greeter(None, prompt)?;
+            text_from = Some(greeter);
+            monitor_until = Some(greeter);
+            // A stall at quit ends after the login screen has come.
+            let stalled = boot
+                .agent
+                .wait_for(0, Duration::from_secs(10), |line| line.strip_prefix("stalled ").map(str::to_owned));
+            match stalled {
+                Some((_, _, stalled)) => boot.note(&format!("Stalled: {stalled} (name, PID, ms).")),
+                None => bail!("the agent stalled nothing: the process never came"),
+            }
+            // Mlem has gone at Mrrp's quit; or, if Mrrp stopped waiting for
+            // `deactivate` (2 s) and says no quit, it stays deactivated, for
+            // mlem-quit-late.service, which the scenarios leave out.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while boot.mlem_state()?.0 == "active" {
+                if Instant::now() > deadline {
+                    let log = boot.journal("journal");
+                    let gave_up = log.lines().any(|line| line.contains("mlemd") && line.contains("gave up master"));
+                    let mrrp_gave_up = log.lines().any(|line| line.contains("the boot splash does not answer"));
+                    if !(gave_up && mrrp_gave_up) {
+                        bail!("Mlem was still there 10 s after Mrrp's login screen");
+                    }
+                    boot.note(
+                        "Mrrp stopped waiting for deactivate's answer and said no quit: Mlem stayed, deactivated, \
+                         for mlem-quit-late.service.",
+                    );
+                    break;
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+        Scenario::HundredBoots => {
+            let greeter = boot.until_greeter(bridge.as_ref(), prompt)?;
+            text_from = Some(greeter);
+            monitor_until = Some(greeter);
+        }
         Scenario::Unlock => {
             boot.agent.send("mlemd-memory")?;
             let (memory, _) =
@@ -323,7 +539,7 @@ fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
                 boot.agent_line(Duration::from_secs(5), |line| line.starts_with("mlemd ").then_some(()))?;
             text_from = Some(signalled);
             let readable =
-                boot.screen(limit + Duration::from_secs(10), "console text", |picture| count_console(picture) > SOME)?;
+                boot.screen(limit + Duration::from_secs(10), "console text", |picture| boot.console(picture) > SOME)?;
             let after = readable.saturating_sub(signalled);
             boot.snap("console")?;
             boot.note(&format!(
@@ -383,7 +599,7 @@ fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
             let (_, gone) = boot.agent_line(Duration::from_secs(30), |line| line.starts_with("gone ").then_some(()))?;
             text_from = Some(gone);
             let readable =
-                boot.screen(Duration::from_secs(60), "the emergency shell", |picture| count_console(picture) > SOME)?;
+                boot.screen(Duration::from_secs(60), "the emergency shell", |picture| boot.console(picture) > SOME)?;
             boot.snap("emergency")?;
             boot.note(&format!(
                 "The emergency shell could be read {:.1} s after the disk was unlocked.",
@@ -411,7 +627,7 @@ fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
         }
         Scenario::NoQuit => {
             let (_, unlocked) = boot.unlock_at(setup::PASSPHRASE)?;
-            let readable = boot.screen(Duration::from_secs(90), "a getty", |picture| count_console(picture) > SOME)?;
+            let readable = boot.screen(Duration::from_secs(90), "a getty", |picture| boot.console(picture) > SOME)?;
             // Text is allowed only once mlem-quit-late.service may have acted;
             // before, it fails below anyway. The screen is looked at every
             // 20 ms: the getty may have come a picture before `readable`.
@@ -433,7 +649,7 @@ fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
                 boot.agent_line(Duration::from_secs(5), |line| (line == "quit-released").then_some(()))?;
             text_from = Some(released);
             let readable =
-                boot.screen(Duration::from_secs(20), "a login prompt", |picture| count_console(picture) > SOME)?;
+                boot.screen(Duration::from_secs(20), "a login prompt", |picture| boot.console(picture) > SOME)?;
             boot.snap("getty")?;
             boot.note(&format!(
                 "The login prompt could be read {:.0} ms after plymouth-quit.service was let go.",
@@ -445,14 +661,10 @@ fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
             if !Path::new(MRRP_UNIT).exists() {
                 bail!("Mrrp is not installed on this computer ({MRRP_UNIT})");
             }
-            boot.unlock(setup::PASSPHRASE)?;
-            // Mlem's look is black once the prompt has gone; Mrrp's is not.
-            let greeter = boot.screen(Duration::from_secs(60), "Mrrp's login screen", |picture| {
-                not_black(picture) > picture.rgb.len() / 3 / 5
-            })?;
+            boot.agent.send("watch-record")?;
+            let greeter = boot.until_greeter(bridge.as_ref(), prompt)?;
             text_from = Some(greeter);
-            thread::sleep(Duration::from_millis(500));
-            boot.snap("mrrp")?;
+            monitor_until = Some(greeter);
             // The tester's password: a login, as on a real machine.
             boot.type_text("mrrp\n")?;
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -473,11 +685,15 @@ fn script(scenario: Scenario, boot: &mut Boot) -> Result<()> {
             if answered > Duration::from_millis(20) {
                 bail!("deactivate was answered in {:.1} ms, more than 20 ms", answered.as_secs_f64() * 1000.0);
             }
+            boot.check_record()?;
         }
         Scenario::NoGpu => unreachable!(),
     }
     // A moment for whatever comes next to reach the screen.
     thread::sleep(Duration::from_secs(2));
+    if scenario.chain() {
+        boot.check_monitor(monitor_until)?;
+    }
     let film = boot.camera.as_ref().map(Camera::film).unwrap_or_default();
     match handed {
         Some(handed) => check_no_text(&film, handed, text_from, &mut boot.notes)?,
@@ -620,7 +836,10 @@ fn check_no_text(film: &Film, handed: Duration, until: Option<Duration>, notes: 
             continue;
         }
         changes += 1;
-        let text = count_console(picture);
+        // The handoff frame's own pixels are not text, whatever their colour:
+        // the firmware's logo has some of the console's.
+        let text =
+            reference.as_deref().map_or_else(|| count_console(picture), |reference| new_console(picture, reference));
         if text > SOME {
             bail!(
                 "console text on screen at {:.0} ms ({text} pixels of the console's colours; {})",
@@ -639,8 +858,21 @@ fn count(picture: &Picture, colour: Rgb) -> usize {
     picture.rgb.as_chunks::<3>().0.iter().filter(|pixel| **pixel == colour).count()
 }
 
-fn not_black(picture: &Picture) -> usize {
-    picture.rgb.as_chunks::<3>().0.iter().filter(|pixel| **pixel != [0, 0, 0]).count()
+/// Pixels of the console's palette, black left out, where `picture`
+/// differs from `reference`.
+fn new_console(picture: &Picture, reference: &Picture) -> usize {
+    if (picture.width, picture.height) != (reference.width, reference.height) {
+        return count_console(picture);
+    }
+    let palette: Vec<[u8; 3]> = CONSOLE.iter().map(|colour| [colour.0, colour.1, colour.2]).collect();
+    picture
+        .rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(reference.rgb.as_chunks::<3>().0)
+        .filter(|(pixel, before)| pixel != before && palette.contains(pixel))
+        .count()
 }
 
 /// Pixels of the console's palette, black left out.
@@ -650,6 +882,12 @@ fn count_console(picture: &Picture) -> usize {
 }
 
 impl Boot {
+    /// Pixels of the console's palette that were not on screen at Catnip's
+    /// handoff: the firmware's logo has some.
+    fn console(&self, picture: &Picture) -> usize {
+        self.handoff_frame.as_deref().map_or_else(|| count_console(picture), |frame| new_console(picture, frame))
+    }
+
     fn note(&mut self, text: &str) {
         let _ = writeln!(self.notes, "- {text}");
     }
@@ -678,9 +916,368 @@ impl Boot {
             .collect()
     }
 
-    /// When Catnip handed over to the kernel, on the camera's clock.
+    /// When Catnip handed over to the kernel, on the camera's clock: its
+    /// handoff frame is on screen by then.
     fn handed_over(&self) -> Option<Duration> {
-        self.serial.all().iter().find(|(_, line)| line.contains("handing over at")).map(|(at, _)| *at)
+        let serial = self.serial.all();
+        let line = |text: &str| serial.iter().find(|(_, line)| line.contains(text)).map(|(at, _)| *at);
+        line("CATNIP:EVENT handoff ").map(|at| at + chain::SETTLED).or_else(|| line("handing over at"))
+    }
+
+    /// A file of the VM, as the agent reads it.
+    fn cat(&mut self, path: &str) -> Result<Vec<u8>> {
+        self.agent.send(&format!("cat {path}"))?;
+        let prefix = format!("cat {path} ");
+        let (hex, _) =
+            self.agent_line(Duration::from_secs(10), |line| line.strip_prefix(&prefix).map(str::to_owned))?;
+        Ok(from_hex(&hex))
+    }
+
+    /// M3's checks of the bridge frame, before the prompt came at `prompt`
+    /// (docs/development/testing.md, `catnip-*`, `no-catnip` and
+    /// `mode-change`): Catnip's handoff frame is on screen as its event
+    /// says, Mlem lit the real driver's output in Catnip's mode, and drew
+    /// its bridge frame there before the prompt, and nothing else was seen.
+    /// Returns Mlem's bridge frame.
+    fn check_bridge(&mut self, scenario: Scenario, prompt: Duration) -> Result<Picture> {
+        let log = chain::MlemLog::parse(&self.journal("mlem-log"));
+        log.check_no_mode_set()?;
+        let clock = chain::Clock::from_agent(&self.agent.all()).context("the agent said nothing of its clock")?;
+        let event = chain::CatnipFrame::find(&self.serial.all());
+        let mut pictures = chain::Pictures::default();
+        if scenario != Scenario::NoCatnip {
+            pictures.theme = chain::Pictures::theme(&self.running.dir.join("esp"))?;
+        }
+        // The firmware's logo: for "firmware" and without Catnip, and to know
+        // when the film starts to show it.
+        let image = self.cat("/sys/firmware/acpi/bgrt/image")?;
+        let x = String::from_utf8_lossy(&self.cat("/sys/firmware/acpi/bgrt/xoffset")?).into_owned();
+        let y = String::from_utf8_lossy(&self.cat("/sys/firmware/acpi/bgrt/yoffset")?).into_owned();
+        pictures.bgrt = Some(chain::Pictures::bgrt(&image, &x, &y)?);
+        let (id, real) = log.real().context("mlemd found no output of the real driver")?;
+        let (first, mode_set) = real.first_frame.with_context(|| format!("mlemd drew nothing on output {id}"))?;
+        let drawn = clock.camera(first);
+        self.note(&format!(
+            "mlemd's bridge frame: {}.",
+            log.bridge.last().map_or("(its journal does not say)", String::as_str)
+        ));
+        self.note(&format!(
+            "mlemd lit output {id} ({}, {}x{}) at {:.0} ms, {}; the prompt came at {:.0} ms.",
+            real.name,
+            real.size.0,
+            real.size.1,
+            chain::ms(drawn),
+            if mode_set { "with a mode-set" } else { "without one" },
+            chain::ms(prompt)
+        ));
+        let film = self.camera.as_ref().context("there is no camera on this boot")?.film();
+        let Some(event) = event else {
+            // OVMF's own screen, then the firmware's logo as Mlem draws it.
+            let (logo, at) = pictures.bgrt.as_ref().context("the VM has no BGRT")?;
+            let mlem = chain::frame(Rgb(0, 0, 0), Some((logo, *at)), real.size);
+            if !log.bridge.last().is_some_and(|bridge| bridge.starts_with("the firmware's")) {
+                bail!("mlemd's bridge frame is not the firmware's logo");
+            }
+            // The prompt may come too soon after mlemd's first frame for the camera.
+            let frames = if drawn + chain::SETTLED < prompt {
+                chain::check_sequence(&film, drawn + chain::SETTLED, prompt, &[("the firmware's logo", &mlem)])?
+            } else {
+                0
+            };
+            let before = film.at(drawn.saturating_sub(chain::SETTLED)).map(|frame| film.picture(frame).clone());
+            let differ = before.and_then(|before| before.compare(&mlem)).map_or(0, |difference| difference.pixels);
+            self.note(&format!(
+                "From mlemd's first frame to the prompt, {frames} pictures, each the firmware's logo at {},{} as Mlem draws it; \
+                 OVMF's own screen before differed in {differ} pixels.",
+                at.0, at.1
+            ));
+            return Ok(mlem);
+        };
+        let catnip = chain::catnip_frame(&event, &pictures)?;
+        let mlem = if scenario == Scenario::CatnipMismatch {
+            chain::frame(event.colour, None, event.mode)
+        } else {
+            catnip.clone()
+        };
+        if real.size != event.mode {
+            let card = real.card.rsplit('/').next().unwrap_or_default();
+            let modes = self.cat(&format!("/sys/class/drm/{card}-{}/modes", real.name)).unwrap_or_default();
+            let modes: Vec<String> = String::from_utf8_lossy(&modes).lines().map(str::to_owned).collect();
+            bail!(
+                "mlemd lit {}x{}, and Catnip's mode was {}x{}; {} offers {}",
+                real.size.0,
+                real.size.1,
+                event.mode.0,
+                event.mode.1,
+                real.name,
+                modes.join(" ")
+            );
+        }
+        let seen = film.at(event.at + chain::SETTLED).map(|frame| film.picture(frame).clone());
+        match seen.as_ref().and_then(|seen| catnip.compare(seen)) {
+            None if seen.is_some() => {}
+            None => bail!("the camera saw nothing at Catnip's handoff"),
+            Some(difference) => {
+                if let Some(seen) = &seen {
+                    seen.save(&self.running.dir.join("catnip-seen.png"))?;
+                    catnip.save(&self.running.dir.join("catnip-expected.png"))?;
+                }
+                bail!("Catnip's handoff frame is not as its event says: {} pixels differ", difference.pixels);
+            }
+        }
+        // From the firmware's logo, where the BGRT says, to Catnip's frame:
+        // nothing black. A change of mode in Catnip clears the screen, and
+        // is Catnip's to make.
+        let (logo, at) = pictures.bgrt.as_ref().context("the VM has no BGRT")?;
+        let first = film
+            .frames()
+            .iter()
+            .position(|frame| chain::shows(film.picture(frame), logo, *at))
+            .context("the camera never saw the firmware's logo")?;
+        let before: Vec<_> =
+            film.frames()[first..].iter().filter(|frame| frame.at < event.at + chain::SETTLED).collect();
+        if scenario != Scenario::ModeChange
+            && let Some(black) = before.iter().find(|frame| film.picture(frame).is_solid([0, 0, 0]))
+        {
+            bail!("a black picture at {:.0} ms, between the firmware's logo and Catnip's frame", chain::ms(black.at));
+        }
+        self.note(&format!(
+            "From the firmware's logo at {:.0} ms to Catnip's frame, {} pictures{}.",
+            chain::ms(film.frames()[first].at),
+            before.len(),
+            if scenario == Scenario::ModeChange { "" } else { ", none black" }
+        ));
+        let frames = chain::check_sequence(
+            &film,
+            event.at + chain::SETTLED,
+            prompt,
+            &[("Catnip's handoff frame", &catnip), ("Mlem's bridge frame", &mlem)],
+        )?;
+        if scenario == Scenario::CatnipMismatch {
+            if !log.bridge.last().is_some_and(|bridge| bridge.starts_with("Catnip's") && !bridge.contains("picture")) {
+                bail!("mlemd's bridge frame is not Catnip's colour alone");
+            }
+            self.note(&format!(
+                "From the handoff to the prompt, {frames} pictures: Catnip's frame, or Catnip's colour alone."
+            ));
+        } else {
+            self.note(&format!(
+                "Catnip's handoff frame ({}x{}, {}) was on screen as its event says; from the handoff to the \
+                 prompt, {frames} pictures, each Catnip's frame.",
+                event.mode.0,
+                event.mode.1,
+                event
+                    .picture
+                    .as_ref()
+                    .map_or("no picture".to_owned(), |(source, rect)| format!("{source}'s picture at {rect}"))
+            ));
+        }
+        Ok(mlem)
+    }
+
+    /// Once the prompt has gone, the screen shows Mlem's bridge frame, drawn
+    /// on the real driver's output: `mlem`, pixel for pixel, which is
+    /// Catnip's handoff frame but in `catnip-mismatch`.
+    fn check_bridge_after(&mut self, scenario: Scenario, mlem: &Picture) -> Result<()> {
+        let gone = self.screen(Duration::from_secs(10), "the prompt gone", |picture| count(picture, TEXT) == 0)?;
+        thread::sleep(Duration::from_secs(1));
+        let camera = self.camera.as_ref().context("there is no camera on this boot")?;
+        let now = camera.now().map_or(gone, |(frame, _)| frame.at) + Duration::from_millis(1);
+        let frames = chain::check_sequence(&camera.film(), gone, now, &[("Mlem's bridge frame", mlem)]);
+        self.snap("bridge")?;
+        let frames = frames?;
+        let what = match scenario {
+            Scenario::CatnipMismatch => "Catnip's colour alone",
+            Scenario::NoCatnip => "the firmware's logo where the BGRT says",
+            _ => "the same as Catnip's handoff frame",
+        };
+        self.note(&format!(
+            "Once the prompt had gone, Mlem's bridge frame was {what}, pixel for pixel, in {frames} pictures."
+        ));
+        Ok(())
+    }
+
+    /// `late-gpu`: the prompt is on `simpledrm`; with half the passphrase
+    /// typed, the real driver is loaded; the picture stays, and the rest of
+    /// the passphrase unlocks.
+    fn late_gpu(&mut self) -> Result<()> {
+        let driver = self.running_gpu_driver();
+        let log = chain::MlemLog::parse(&self.journal("mlem-log"));
+        if log.real().is_some() {
+            bail!("{driver} was there before the scenario loaded it");
+        }
+        let (first, rest) = setup::PASSPHRASE.split_at(setup::PASSPHRASE.len() / 2);
+        self.type_text(first)?;
+        thread::sleep(Duration::from_millis(500));
+        let camera = self.camera.as_ref().context("there is no camera on this boot")?;
+        let (typed, half) = camera.now().context("the camera saw nothing")?;
+        self.snap("half-typed")?;
+        self.agent.send(&format!("modprobe {driver}"))?;
+        let (_, loaded) = self.agent_line(Duration::from_secs(30), |line| line.starts_with("loaded ").then_some(()))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (id, real) = loop {
+            let log = chain::MlemLog::parse(&self.journal("mlem-log"));
+            if let Some((id, real)) = log.real()
+                && real.first_frame.is_some()
+            {
+                log.check_no_mode_set()?;
+                break (id, real.clone());
+            }
+            if Instant::now() > deadline {
+                bail!("mlemd drew nothing on {driver}'s output within 10 s");
+            }
+            thread::sleep(Duration::from_millis(200));
+        };
+        thread::sleep(Duration::from_secs(1));
+        let camera = self.camera.as_ref().context("there is no camera on this boot")?;
+        let film = camera.film();
+        let now = camera.now().map_or(loaded, |(frame, _)| frame.at);
+        let frames = chain::check_sequence(
+            &film,
+            typed.at,
+            now + Duration::from_millis(1),
+            &[("the prompt, half typed", &half)],
+        )?;
+        self.snap("after")?;
+        self.note(&format!(
+            "{driver} loaded at {:.0} ms; mlemd lit output {id} ({}x{}); the half-typed prompt was the same, pixel for pixel, in all {frames} pictures before and after.",
+            chain::ms(loaded),
+            real.size.0,
+            real.size.1
+        ));
+        self.type_text(&format!("{rest}\n"))?;
+        let (_, at) = self.agent_line(Duration::from_secs(60), |line| (line == "real-root").then_some(()))?;
+        self.note(&format!(
+            "The rest of the passphrase, typed after, unlocked the disk: the real root at {:.1} s.",
+            at.as_secs_f64()
+        ));
+        Ok(())
+    }
+
+    /// The real driver of the VM's card, from the command line's blacklist.
+    fn running_gpu_driver(&self) -> String {
+        let serial = self.serial.all();
+        serial
+            .iter()
+            .find_map(|(_, line)| {
+                line.split("modprobe.blacklist=").nth(1)?.split_whitespace().next().map(str::to_owned)
+            })
+            .unwrap_or_else(|| "virtio_gpu".to_owned())
+    }
+
+    /// Types the passphrase, waits for the display manager's login screen,
+    /// and checks the pictures from the prompt until then: none is a gap
+    /// where `bridge` was lit, and the last before the greeter is `bridge`,
+    /// Mlem's last frame. Returns when the greeter came.
+    fn until_greeter(&mut self, bridge: Option<&Picture>, prompt: Duration) -> Result<Duration> {
+        if !Path::new(MRRP_UNIT).exists() {
+            bail!("Mrrp is not installed on this computer ({MRRP_UNIT})");
+        }
+        // Mlem's frame before the prompt: the bridge frame, or what was on screen.
+        let camera = self.camera.as_ref().context("there is no camera on this boot")?;
+        let before = camera
+            .film()
+            .at(prompt.saturating_sub(Duration::from_millis(1)))
+            .map(|frame| camera.film().picture(frame).clone());
+        let reference: Arc<Picture> = match bridge {
+            Some(bridge) => Arc::new(bridge.clone()),
+            None => before.context("the camera saw nothing before the prompt")?,
+        };
+        self.unlock(setup::PASSPHRASE)?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (greeter, _) = loop {
+            let camera = self.camera.as_ref().context("there is no camera on this boot")?;
+            if let Some(found) = chain::greeter(&camera.film(), prompt + Duration::from_millis(1), &reference)
+                && count(&found.1, TEXT) <= SOME
+            {
+                break found;
+            }
+            if Instant::now() > deadline {
+                bail!("Mrrp's login screen did not come within 60 s");
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        thread::sleep(Duration::from_millis(500));
+        self.snap("mrrp")?;
+        let film = self.camera.as_ref().context("there is no camera on this boot")?.film();
+        let mut seen = 0;
+        for frame in film.between(prompt, greeter).iter().filter(|frame| frame.at >= prompt && frame.at < greeter) {
+            seen += 1;
+            let picture = film.picture(frame);
+            if chain::is_gap(picture, &reference) {
+                picture.save(&self.running.dir.join("gap.png"))?;
+                bail!("a gap at {:.0} ms, before Mrrp's login screen: {}", chain::ms(frame.at), picture.describe());
+            }
+        }
+        let last = film.at(greeter.saturating_sub(Duration::from_millis(1))).map(|frame| film.picture(frame).clone());
+        let stayed = last.as_deref() == Some(&*reference);
+        if bridge.is_some() && !stayed {
+            if let Some(last) = &last {
+                last.save(&self.running.dir.join("before-greeter.png"))?;
+            }
+            bail!("the picture before Mrrp's login screen was not Mlem's last frame");
+        }
+        self.note(&format!(
+            "Mrrp's login screen at {:.1} s; from the prompt until then {seen} pictures, no gap{}.",
+            greeter.as_secs_f64(),
+            if stayed { ", and Mlem's last frame stayed until the greeter's first" } else { "" }
+        ));
+        Ok(greeter)
+    }
+
+    /// `to-mrrp`: the handoff record was written at `deactivate`, with a
+    /// frame of the right size for each output, and was gone at `quit`.
+    fn check_record(&mut self) -> Result<()> {
+        let all = self.agent.all();
+        let text = all
+            .iter()
+            .find_map(|(_, line)| line.strip_prefix("record ").map(from_hex))
+            .context("the handoff record never appeared in /run/mlem")?;
+        let text = String::from_utf8_lossy(&text).into_owned();
+        fs::write(self.running.dir.join("handoff.toml"), &text)?;
+        let files: Vec<(String, u64)> = all
+            .iter()
+            .filter_map(|(_, line)| {
+                let (name, size) = line.strip_prefix("record-file ")?.split_once(' ')?;
+                Some((name.to_owned(), size.parse().ok()?))
+            })
+            .collect();
+        let mut outputs = 0;
+        for block in text.split("[[outputs]]").skip(1) {
+            outputs += 1;
+            let value = |key: &str| {
+                block.lines().find_map(|line| {
+                    line.strip_prefix(key)?.trim_start().strip_prefix('=').map(|v| v.trim().to_owned())
+                })
+            };
+            let mode = value("mode").context("an output with no mode")?;
+            let numbers: Vec<u64> =
+                mode.trim_matches(['[', ']']).split(',').map(|n| n.trim().parse()).collect::<Result<_, _>>()?;
+            let frame = value("frame").context("an output with no frame")?;
+            let frame = frame.trim_matches('"');
+            let size = files.iter().find(|(name, _)| name == frame).map(|(_, size)| *size);
+            if size != Some(numbers[0] * numbers[1] * 4) {
+                bail!("the record's {frame} is {size:?} bytes, for a mode of {mode}");
+            }
+        }
+        if outputs == 0 {
+            bail!("the handoff record names no output");
+        }
+        if !all.iter().any(|(_, line)| line == "record-gone") {
+            bail!("the handoff record was still there after quit");
+        }
+        self.note(&format!("The handoff record was there after deactivate, with {outputs} outputs and their frames, and gone after quit."));
+        Ok(())
+    }
+
+    /// The monitor's log, until `until` on the camera's clock.
+    fn check_monitor(&mut self, until: Option<Duration>) -> Result<()> {
+        let log = fs::read_to_string(self.running.dir.join("monitor.log")).unwrap_or_default();
+        let clock = chain::Clock::from_agent(&self.agent.all()).context("the agent said nothing of its clock")?;
+        let until = until.map_or(f64::MAX, |until| clock.vm(until));
+        let note = chain::check_monitor(&log, until)?;
+        self.note(&note);
+        Ok(())
     }
 
     /// Waits for the agent's next line that `wanted` takes, after those read
@@ -840,6 +1437,10 @@ impl Boot {
         self.read = lines.len();
         Ok(lit)
     }
+}
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect()
 }
 
 fn ms(at: Duration) -> f64 {

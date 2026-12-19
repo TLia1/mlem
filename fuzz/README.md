@@ -8,6 +8,8 @@ The fuzz targets of docs/development/testing.md: every parser of what Mlem reads
 | `bundle` | The bundle in the initramfs | No panic; every entry inside the file |
 | `ask_file` | systemd's ask files | No panic; an answer goes only to a socket in `/run/systemd/ask-password` |
 | `plymouth` | Plymouth's protocol, both ways, and the `plymouth` command's arguments | No panic; requests read the same however they are cut, and both ways survive being written again |
+| `handoff_variable` | Catnip's `CatnipHandoff` variable, with its attributes | No panic; a variable Mlem believes has a mode and a picture inside it, and reads back the same; the bridge frame's picture lies inside every screen |
+| `bgrt` | The firmware's logo, a BMP, and the BGRT's three files | No panic; a picture has every pixel of its size, opaque, and the size read alone is the same |
 
 They need a nightly compiler and `cargo-fuzz`:
 

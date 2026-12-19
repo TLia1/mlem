@@ -40,8 +40,11 @@ pub const STATIC_PROGRAMS: [&str; 6] = [
     "mlem-vm-recorder",
 ];
 
-/// The VM's screen, which OVMF, Catnip and the kernel take over.
-const SCREEN: &str = "xres=1920,yres=1080";
+/// The VM's screen, which OVMF, Catnip and the kernel take over: a monitor
+/// whose preferred mode is the one OVMF picks, as a laptop's panel is. Its
+/// EDID has no 1280x800 mode otherwise, and the real driver could not keep
+/// Catnip's picture (docs/design/handoff.md, "What M3 found").
+const SCREEN: &str = "xres=1280,yres=800";
 
 /// Where the VM's screen goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +85,11 @@ pub struct Vm {
     /// The `/etc/vconsole.conf` that `mlem bundle` reads for this run,
     /// instead of the VM's own.
     pub vconsole: Option<String>,
+    /// More for Catnip's `catnip.toml`, such as a `[display]` table.
+    pub catnip_settings: String,
+    /// `mlem bundle` asks Catnip's `catnipctl` for its handoff pictures, as
+    /// a package's hook does. Without, the bundle has none.
+    pub catnip_pictures: bool,
 }
 
 /// A VM ready to start. The VM's folder is locked for as long as this lives.
@@ -137,6 +145,8 @@ pub fn run(args: &VmArgs) -> Result<()> {
         snapshot: false,
         paused: args.film,
         vconsole: None,
+        catnip_settings: String::new(),
+        catnip_pictures: true,
     };
     let dir = target_dir().join("vm");
     let prepared = vm.prepare(&dir, args.fresh)?;
@@ -177,6 +187,29 @@ pub fn run(args: &VmArgs) -> Result<()> {
 }
 
 impl Vm {
+    /// Builds Catnip, and lays out its part of the ESP in `dir/esp`: the
+    /// skeleton of tests/vm/esp, and `catnip.toml` with this run's settings
+    /// and entry. Returns Catnip's program and that folder.
+    fn catnip_esp(&self, dir: &Path, line: &str) -> Result<(PathBuf, PathBuf)> {
+        let Some(catnip) = catnip()? else {
+            bail!("there is no checkout of Catnip in ../catnip or MLEM_CATNIP; --no-catnip boots without it");
+        };
+        let esp = dir.join("esp");
+        if esp.exists() {
+            fs::remove_dir_all(&esp)?;
+        }
+        copy_tree(&root().join("tests/vm/esp"), &esp)?;
+        let config = esp.join("EFI/catnip/catnip.toml");
+        let text = fs::read_to_string(&config)?;
+        let settings = if self.catnip_settings.is_empty() {
+            String::new()
+        } else {
+            format!("\n# This run's.\n{}", self.catnip_settings)
+        };
+        fs::write(&config, format!("{text}{settings}{}", catnip_entry(line)))?;
+        Ok((catnip, esp))
+    }
+
     /// Builds what goes into the VM and lays it out in `dir`, the run's folder.
     pub fn prepare(&self, dir: &Path, fresh: bool) -> Result<Prepared> {
         let shared = target_dir().join("vm");
@@ -190,7 +223,12 @@ impl Vm {
         let initramfs = initramfs::build(&shared, &kernel, self.splash)?;
 
         fs::create_dir_all(dir)?;
-        let initramfs = with_bundle(&initramfs, dir, self.vconsole.as_deref())?;
+        let line = self.command_line();
+        // Catnip's ESP is laid out first: `mlem bundle` reads Catnip's
+        // settings and its theme there.
+        let catnip = if self.catnip { Some(self.catnip_esp(dir, &line)?) } else { None };
+        let pictures = catnip.as_ref().filter(|_| self.catnip_pictures).map(|(_, esp)| esp.as_path());
+        let initramfs = with_bundle(&initramfs, dir, self.vconsole.as_deref(), pictures)?;
         // Left over from the last run, and all made here.
         for name in ["out", "share", "film"] {
             let path = dir.join(name);
@@ -213,23 +251,13 @@ impl Vm {
         let (code, vars) = ovmf()?;
         fs::copy(&vars, dir.join("vars.fd")).with_context(|| format!("copying {}", vars.display()))?;
 
-        let line = self.command_line();
         let mut qemu = qemu_base();
         qemu.current_dir(dir);
         qemu.arg("-drive").arg(format!("if=pflash,format=raw,unit=0,readonly=on,file={}", code.display()));
         qemu.args(["-drive", "if=pflash,format=raw,unit=1,file=vars.fd"]);
-        if self.catnip {
-            let Some(catnip) = catnip()? else {
-                bail!("there is no checkout of Catnip in ../catnip or MLEM_CATNIP; --no-catnip boots without it");
-            };
-            let config = dir.join("catnip.toml");
-            let skeleton = root().join("tests/vm/esp");
-            let text = fs::read_to_string(skeleton.join("EFI/catnip/catnip.toml"))?;
-            fs::write(&config, format!("{text}{}", catnip_entry(&line)))?;
+        if let Some((catnip, esp)) = catnip {
             let mut files = Vec::new();
-            list_tree(&skeleton, "", &mut files)?;
-            files.retain(|(to, _)| to != "EFI/catnip/catnip.toml");
-            files.push(("EFI/catnip/catnip.toml".to_owned(), config));
+            list_tree(&esp, "", &mut files)?;
             files.push(("EFI/BOOT/BOOTX64.EFI".to_owned(), catnip.clone()));
             files.push(("EFI/catnip/catnipx64.efi".to_owned(), catnip));
             files.push(("vmlinuz-linux".to_owned(), kernel.image()));
@@ -438,7 +466,7 @@ pub fn mlem_programs() -> Result<PathBuf> {
 /// The initramfs with this run's bundle after it, as one more cpio archive:
 /// what a package's hook puts in with `mlem bundle`, from the VM's
 /// `/etc`, or with this `vconsole.conf`.
-fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>) -> Result<PathBuf> {
+fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>, esp: Option<&Path>) -> Result<PathBuf> {
     let etc = root().join("tests/vm/etc");
     let settings = dir.join("bundle-root");
     if settings.exists() {
@@ -454,7 +482,17 @@ fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>) -> Result<PathB
     let out = dir.join("bundle");
     let mut cmd = Command::new(mlem_programs()?.join("mlem"));
     cmd.arg("bundle").arg("--root").arg(&settings).arg("--out").arg(&out);
-    crate::run(&mut cmd).context("mlem bundle")?;
+    // Catnip's branch's catnipctl, which has `handoff`, about this run's ESP;
+    // or none at all, and the bundle has no picture of Catnip's.
+    match esp {
+        Some(esp) => cmd.arg("--catnipctl").arg(catnipctl()?).arg("--esp").arg(esp),
+        None => cmd.arg("--catnipctl").arg(dir.join("no-catnipctl")),
+    };
+    let said = cmd.output().context("starting mlem bundle")?;
+    if !said.status.success() {
+        bail!("mlem bundle failed ({}): {}", said.status, String::from_utf8_lossy(&said.stderr).trim());
+    }
+    fs::write(dir.join("bundle.log"), [said.stdout, said.stderr].concat())?;
     let bundle = fs::read(out.join("bundle"))?;
     let cpio = Cpio::new().dir("usr").dir("usr/lib").dir("usr/lib/mlem").file("usr/lib/mlem/bundle", 0o644, &bundle);
     let mut bytes = fs::read(image).with_context(|| format!("reading {}", image.display()))?;
@@ -470,10 +508,7 @@ fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>) -> Result<PathB
 /// Builds Catnip in its own checkout, if there is one (docs/development/README.md,
 /// "What you need"), and returns its program.
 fn catnip() -> Result<Option<PathBuf>> {
-    let dir = std::env::var_os("MLEM_CATNIP").map_or_else(|| root().join("../catnip"), PathBuf::from);
-    if !dir.join("Cargo.toml").is_file() {
-        return Ok(None);
-    }
+    let Some(dir) = catnip_dir() else { return Ok(None) };
     eprintln!("xtask: cargo xtask build --release, in {}", dir.display());
     let mut cmd = Command::new("cargo");
     cmd.args(["xtask", "build", "--release"]).current_dir(&dir);
@@ -487,6 +522,24 @@ fn catnip() -> Result<Option<PathBuf>> {
         bail!("Catnip's build left no {}", efi.display());
     }
     Ok(Some(efi))
+}
+
+/// `catnipctl`, built in Catnip's checkout.
+fn catnipctl() -> Result<PathBuf> {
+    let dir = catnip_dir().context("there is no checkout of Catnip")?;
+    let mut cmd = Command::new("cargo");
+    cmd.args(["build", "-q", "-p", "catnipctl"]).current_dir(&dir);
+    for var in ["CARGO", "CARGO_TARGET_DIR", "RUSTC", "RUSTDOC", "RUSTUP_TOOLCHAIN"] {
+        cmd.env_remove(var);
+    }
+    crate::run(&mut cmd).context("building catnipctl")?;
+    Ok(dir.join("target/debug/catnipctl"))
+}
+
+/// Catnip's checkout: `../catnip`, or `MLEM_CATNIP`.
+pub fn catnip_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("MLEM_CATNIP").map_or_else(|| root().join("../catnip"), PathBuf::from);
+    dir.join("Cargo.toml").is_file().then_some(dir)
 }
 
 /// The `[[entry]]` that boots the VM's kernel, with this run's command line.
