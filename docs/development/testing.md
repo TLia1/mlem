@@ -39,9 +39,9 @@ Together they cover what the eye sees. A phone filming at 240 frames per second 
 | `hang-core` | `mlemd` stopped during a prompt: the watchdog ends it, and the console prompt follows |
 | `kill-renderer`, `hang-renderer` | The plain look takes over within 300 ms, then a new renderer, with the characters typed so far |
 | `broken-theme` | The default theme, the bundle's hook saying why, and the boot unchanged otherwise |
-| `switch-root` | Mlem draws and takes keys after the switch, `systemctl status mlem` shows it active, and its renderer can be started again from the deleted initramfs |
+| `switch-root` | Mlem draws and takes keys after the switch, `systemctl status mlem` shows it active, and its renderer can be started again from the deleted initramfs (M4) |
 | `late-gpu` | The real driver is loaded seconds after `mlemd` starts: the picture is the same before and after, and a prompt half typed stays |
-| `no-gpu` | No graphics card (`-vga none`): no splash, and the console prompt works |
+| `no-gpu` | No graphics card (`--gpu none`, QEMU with `-nodefaults` and no display device): no splash, and the console prompt works |
 | `catnip-firmware`, `catnip-color`, `catnip-image` | Catnip's handoff frame and Mlem's bridge frame are the same, pixel for pixel, in each mode |
 | `catnip-mismatch` | Catnip's picture is not in the bundle: the bridge frame is its colour, and the theme comes in over it |
 | `no-catnip` | OVMF starts the kernel directly: the firmware's logo is the bridge frame |
@@ -72,7 +72,8 @@ The VM boots as a real machine does: OVMF, then Catnip from an ESP image, then t
 - OVMF's variables are a copy per scenario, so Catnip's handoff variable and saved entries start clean.
 - The screen is `virtio-vga` by default, and the camera reads it through QMP. `--gpu` picks another, to see another driver take over from `simpledrm`.
 - Keys are typed through QMP's `send-key` from outside, so that they also reach the initramfs, where nothing of the scenario runs yet. The guest's keyboard layout therefore matters, as in Mrrp's VM.
-- Scenarios after the switch to the real root run as a unit in the VM, as in Mrrp, and write their result to a 9p folder of the host.
+- Each scenario has an agent in the VM, `tests/vm/scenarios`, started early in the initramfs by a unit of its own when the command line names the scenario. It follows PID 1 into the real root, as `mlemd` does, and talks to xtask through the VM's port `mlem.probe`: it reports the requests as they come and go, and does what xtask asks, such as `kill -9` on `mlemd`, reading the keyboards' lights, or `systemctl show mlem`. It sends `mlemd`'s journal over the port, from either side of the switch.
+- The camera tells Mlem's pictures from the console's by colour: the plain look uses no colour of the console's palette, even at the edges of its letters, and the console uses nothing else. Each scenario checks that no picture from Catnip's hand-over on has more than 40 pixels of that palette, except where the scenario wants the console.
 - The VM's own hook, `tests/vm/initcpio`, puts the monitor, the probes and their units into the initramfs. Each unit starts only when the command line asks for it (`mlem.vm.monitor`, `mlem.vm.probe=NAME`), and the same units are in the real root, as a package would put them there.
 - The probes talk to xtask through a virtio serial port, `mlem.probe`, and the monitor writes to another, `mlem.monitor`. A probe can wait at a step while xtask looks at the screen or types.
 

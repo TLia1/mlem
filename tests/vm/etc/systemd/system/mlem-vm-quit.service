@@ -1,0 +1,13 @@
+# What `mlem quit` will do from M2, through plymouth-quit.service: Mlem
+# leaves at multi-user.target, and the getty on tty1 can be seen. Scenarios
+# say themselves when Mlem leaves (cargo xtask test).
+[Unit]
+Description=Stop Mlem, as mlem quit will
+ConditionKernelCommandLine=!mlem.vm.scenario
+After=mlem.service systemd-user-sessions.service
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl stop mlem.service
+RemainAfterExit=yes

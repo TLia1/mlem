@@ -8,27 +8,27 @@
 - [Repository layout](#repository-layout)
 - [Build rules](#build-rules)
 
-**Only M0's part exists so far:** the workspace with its crates as stubs, `cargo xtask vm`, `probe`, `lint` and `deps`, and the test VM's own programs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
+**M0 and M1 exist so far:** `mlem-sys`, the state machine and the ask files in `mlem-core`, `mlemd` with the plain look, `mlem bundle` for the keymap, `mlem.service`, and `cargo xtask vm`, `test`, `probe`, `lint` and `deps`, with the test VM's own programs. The other crates are stubs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
 
 [Testing](testing.md) has what is to be tested and how, [Architecture](../design/architecture.md) is the place to start with the code, and the [roadmap](roadmap.md) says what comes in which order.
 
 ## What you need
 
-Rust (rustup picks the version), and these libraries with their headers:
+Rust (rustup picks the version), and libxkbcommon with its headers. The keyboard's tests, and `mlem bundle`, also read xkeyboard-config's layouts and X11's Compose tables:
 
 | System | Packages |
 | --- | --- |
-| Arch | `libxkbcommon`, `systemd-libs` |
-| Debian, Ubuntu | `libxkbcommon-dev`, `libudev-dev` |
-| Fedora, openSUSE | `pkgconfig(xkbcommon)`, `pkgconfig(libudev)` |
+| Arch | `libxkbcommon`, `xkeyboard-config`, `libx11` |
+| Debian, Ubuntu | `libxkbcommon-dev`, `xkb-data`, `libx11-data` |
+| Fedora, openSUSE | `pkgconfig(xkbcommon)`, `xkeyboard-config`, `libX11-common` or `libX11-data` |
 
-KMS is spoken through the `drm` crate's ioctls, so there is no libdrm. The previewer needs a desktop's libraries, as Mrrp's does.
+KMS is spoken through the `drm` crate's ioctls, so there is no libdrm, and uevents come from the kernel's own socket, so there is no libudev. The previewer needs a desktop's libraries, as Mrrp's does.
 
 For the virtual machine, you also need QEMU, OVMF (`edk2-ovmf` on Arch), mtools and `sfdisk` for the ESP's image, `mkinitcpio`, `cryptsetup`, `zstd`, `swtpm` for the TPM scenarios, and access to `/dev/kvm`. The handoff scenarios use a checkout of Catnip and one of Mrrp beside this one (`../catnip`, `../mrrp`), or wherever `MLEM_CATNIP` and `MLEM_MRRP` say; without them, those scenarios are skipped. Nothing here needs root, and nothing is installed.
 
 ## Running it
 
-The whole boot in the virtual machine, in a window: OVMF, Catnip, the kernel, Mlem asking for the passphrase of the encrypted root (`mlem`), and Mrrp's login screen (user `tester`, password `mrrp`). Until M1 there is no Mlem in the initramfs, and systemd's console agent asks:
+The whole boot in the virtual machine, in a window: OVMF, Catnip, the kernel, Mlem asking for the passphrase of the encrypted root (`mlem`, or `pêche`), and Mrrp's login screen (user `tester`, password `mrrp`). Until M3 there is no Mrrp in the VM: Mlem, with only its plain look, is stopped at `multi-user.target` by a stand-in for `mlem quit` (`mlem-vm-quit.service`), and a getty asks for a login on the console:
 
 ```bash
 cargo xtask vm
@@ -84,13 +84,19 @@ What CI checks:
 cargo xtask lint && cargo test --workspace && cargo xtask golden
 ```
 
-The last one compares the bundled themes, and the bridge frames, with the pictures in `tests/golden`. If they were meant to change, `cargo xtask golden --update` draws them anew.
+The last one, from M3, compares the bundled themes, and the bridge frames, with the pictures in `tests/golden`. If they were meant to change, `cargo xtask golden --update` draws them anew.
 
 The scenarios that run in the VM are not in CI. A name after the command runs only [that one](testing.md#scenarios):
 
 ```bash
 cargo xtask test
 ```
+
+```bash
+cargo xtask test kill-core hang-core
+```
+
+Each boot leaves its files in `target/vm/test/NAME`: the serial console's log, the agent's lines (`probe.log`), `mlemd`'s journal (`mlem.log`), pictures of the moments that matter, the ask files systemd wrote, and, when it failed, the whole journal and the camera's film. `report.txt` beside them has what each found.
 
 Comments in the code name the document that explains more, and its section: `(docs/design/handoff.md, "Rules")`.
 
@@ -99,16 +105,17 @@ Comments in the code name the document that explains more, and its section: `(do
 | Command | From | What it does |
 | --- | --- | --- |
 | `cargo xtask vm [--shell] [--window] [--film] [--fresh] [--no-catnip] [--gpu DEVICE] [--append ARGUMENTS]` | M0 | Boots the VM with the freshly built Mlem in its initramfs |
-| `cargo xtask vm [--no-mrrp] [--theme NAME]` | M1, M4 | The same, without Mrrp, or with another theme |
-| `cargo xtask test [SCENARIO…]` | M1 | Runs the scenarios in that VM, one boot each |
-| `cargo xtask lint` | M0 | Checks the formatting, runs Clippy with warnings denied, then `deps` |
+| `cargo xtask vm [--no-mrrp] [--theme NAME]` | M3, M4 | The same, without Mrrp, or with another theme |
+| `cargo xtask test [SCENARIO…] [--gpu DEVICE]` | M1 | Runs the scenarios in that VM, one boot each, filmed |
+| `cargo xtask lint` | M0 | Checks the formatting, runs Clippy with warnings denied, then `deps` and the absolute paths in `mlemd` |
 | `cargo xtask deps` | M0 | Checks `mlemd`'s dependencies against the allow-list |
 | `cargo xtask probe [QUESTION…] [--gpu DEVICE…]` | M0 | Runs the prototypes that answer [the questions](../design/README.md#what-has-to-be-tried-first) in the VM, each on the graphics cards it is about. On this computer's spare VT, with `--here`, it is not written yet |
 | `cargo xtask golden [--update]` | M3 | Renders the bridge frames and the bundled themes, and compares them with stored images |
 | `cargo xtask size` | M4 | Builds an initramfs with Mlem and one with Plymouth from this computer, and compares their sizes |
 | `cargo xtask dist [--for DISTRIBUTION]` | M7 | Lays out what the package installs in `target/dist` |
 
-- `--gpu` chooses the VM's graphics card: `virtio-vga` (the default), `bochs`, `qxl` or `virtio-vga-gl`. Each takes over from `simpledrm` differently, which is what the handoff scenarios want to see. The camera cannot see `virtio-vga-gl`.
+- `--gpu` chooses the VM's graphics card: `virtio-vga` (the default), `bochs`, `qxl`, `virtio-vga-gl`, or `none`. Each takes over from `simpledrm` differently, which is what the handoff scenarios want to see. The camera cannot see `virtio-vga-gl`, and `none` has nothing to see: the `no-gpu` scenario uses it.
+- Each boot's initramfs gets its own bundle, made by `mlem bundle` from a small root with the scenario's `vconsole.conf` and `locale.conf`, appended to the image as an uncompressed cpio archive. `mkinitcpio` runs only when the hook, the units or `mlemd` have changed.
 - `--append` adds to the kernel's command line, for example `--append plymouth.enable=0`.
 - The VM formats its encrypted disk itself, on its first boot, so nothing on the host needs root. `cargo xtask vm --fresh` starts again with a new disk.
 
@@ -177,4 +184,4 @@ mlem/
 - Release profile: `panic = "abort"`, `lto = true`, `opt-level = "s"`, `codegen-units = 1`, `strip = true`. Targets: `mlemd` under 1.5 MB, the renderer under 16 MB with its font and the default theme.
 - Slint is pinned to an exact version, the one Mrrp pins. Raising it is one change in both projects, with new golden images in both.
 - File descriptors are always `OwnedFd` or `BorrowedFd`, and opened with close-on-exec. The renderer is started with an explicit list of the descriptors it may keep.
-- No absolute path in `mlemd` after its start: everything is opened relative to the descriptors for `/dev`, `/sys` and `/run` ([why](../design/architecture.md#across-the-switch-to-the-real-root)). A lint in `xtask` looks for string literals starting with `/dev/`, `/sys/` or `/run/` in `mlemd` and `mlem-sys`, outside the start-up code.
+- No absolute path in `mlemd` after its start: everything is opened relative to the descriptors for `/dev`, `/sys`, `/run` and `/proc` ([why](../design/architecture.md#across-the-switch-to-the-real-root)). `cargo xtask lint` looks for string literals starting with `/dev/`, `/sys/`, `/run/` or `/proc/` in `mlemd` and `mlem-sys` (`xtask/src/paths.rs`). The start-up code opens the folders themselves, `"/dev"`, which it lets through.

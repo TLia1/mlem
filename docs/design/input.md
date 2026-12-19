@@ -28,15 +28,18 @@ loop {
 
 - `mlemd` reads keyboards directly from `/dev/input/event*`: a device counts as a keyboard if it reports letter keys. libinput would bring the udev database, which may not be ready yet, and nothing that a splash needs.
 - New keyboards come and go with the kernel's uevents. One that is plugged in during a prompt works at once.
-- Each keyboard is grabbed (`EVIOCGRAB`), so the kernel's console receives none of its keys. A passphrase must never land in the console's input buffer, where a shell started later would read it. A grab ends when the process does, so a crash gives the keyboard back by itself.
-- With the grab, the kernel no longer handles Ctrl+Alt+F-keys, and Mlem does. Whether Alt+SysRq still works is one of the [questions for M0](README.md#what-has-to-be-tried-first).
+- Each keyboard is grabbed (`EVIOCGRAB`) while Mlem holds the display, so the kernel's console receives none of its keys. A passphrase must never land in the console's input buffer, where a shell started later would read it. A grab ends when the process does, so a crash gives the keyboard back by itself. When Mlem lets go, or the VT is switched away, the grab ends and the console has the keys again.
+- With the grab, the kernel no longer handles Ctrl+Alt+F-keys and Alt+SysRq, and Mlem does ([M0's answer](README.md#what-has-to-be-tried-first)). A SysRq combination is written to `/proc/sysrq-trigger` only if `kernel.sysrq` allows that function, and is found by the key's place on a US keyboard, as the kernel finds it.
+- The keyboard's mode in the console is never changed: without the grab, everything works as it would without Mlem.
 - Key repeat is a timer of Mlem's, at the kernel's rate. Caps Lock and Num Lock lights are set by hand on every keyboard, after every change and on every new one.
 
 ## Keymap
 
 - The layout is `XKBLAYOUT`, `XKBVARIANT`, `XKBMODEL` and `XKBOPTIONS` in `/etc/vconsole.conf`, as for Mrrp. `unlock.layouts` in `mlem.toml` overrides it.
-- `mlem bundle` compiles the keymap with xkbcommon when the initramfs is built, and puts the result in the bundle as text: about 100 kB for two layouts, instead of the 5 MB of `/usr/share/X11/xkb` that Plymouth's hook copies. At boot, xkbcommon only reads that text.
-- The Compose table of the locale goes into the bundle as well. Without it, a passphrase with `ê` cannot be typed on a French keyboard, as Mrrp found.
+- `mlem bundle` compiles the keymap with xkbcommon when the initramfs is built, and puts the result in the bundle as text: 36 kB for `us`, 40 kB for `fr(latin9)` and `us`, instead of the 5 MB of `/usr/share/X11/xkb` that Plymouth's hook copies. At boot, xkbcommon only reads that text, with no include path and no environment.
+- The Compose table of the locale goes into the bundle as well, its includes put in and its comments left out: 124 kB for `en_US.UTF-8`. Lines that need a Compose key are left out when the keymap has none. Without the table, a passphrase with `ê` cannot be typed on a French keyboard, as Mrrp found; with it, `pêche` unlocks the VM's disk (`layout`).
+- The locale is the one of `LC_ALL`, `LC_CTYPE` or `LANG` in `/etc/locale.conf`, if it is UTF-8; otherwise `en_US.UTF-8`, whose table most others include.
+- Without a bundle, or with a keymap that xkbcommon refuses, `mlemd` uses a US keymap of its own, built in (`crates/mlemd/keymaps`), and says so in the journal. A prompt that nothing can be typed into is never an option.
 - All layouts are in one keymap, so switching is instant, and the active one is part of the prompt.
 
 ## Keys

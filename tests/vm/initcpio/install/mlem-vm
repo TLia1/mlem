@@ -1,12 +1,19 @@
 #!/bin/bash
-# The test VM's own part of its initramfs (cargo xtask vm): the monitor, the
-# probes, the prototype renderer, and their units. Each unit starts only when the kernel's command
-# line asks for it. xtask says where the programs are, in MLEM_VM_PROGRAMS,
-# and the units, in MLEM_VM_UNITS.
+# The test VM's own part of its initramfs (cargo xtask vm): Mlem as its
+# package's hook would add it, the monitor, the probes, the prototype
+# renderer, and their units. Each of the VM's units starts only when the
+# kernel's command line asks for it. xtask says where the programs are, in
+# MLEM_VM_PROGRAMS and MLEM_VM_MLEMD, and the units, in MLEM_VM_UNITS and
+# MLEM_VM_MLEM_UNITS. The bundle is the run's own, added after (xtask/src/vm.rs).
 
 build() {
     local program unit
-    for program in mlem-vm-monitor mlem-vm-probes mlem-vm-first-frame; do
+    # As docs/development/packaging.md, "The mkinitcpio hook", has it.
+    add_binary "$MLEM_VM_MLEMD" /usr/lib/mlem/mlemd
+    add_file "$MLEM_VM_MLEM_UNITS/mlem.service" /usr/lib/systemd/system/mlem.service 644
+    add_symlink /usr/lib/systemd/system/sysinit.target.wants/mlem.service ../mlem.service
+
+    for program in mlem-vm-monitor mlem-vm-probes mlem-vm-first-frame mlem-vm-scenario; do
         add_file "$MLEM_VM_PROGRAMS/$program" "/usr/lib/mlem-vm/$program" 755
     done
     for unit in "$MLEM_VM_UNITS"/*.service; do
@@ -18,6 +25,6 @@ build() {
 
 help() {
     cat <<HELPEOF
-The monitor and the probes of Mlem's test VM. Not for a real machine.
+Mlem, the monitor and the probes of Mlem's test VM. Not for a real machine.
 HELPEOF
 }

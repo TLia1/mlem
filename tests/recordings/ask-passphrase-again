@@ -1,0 +1,10 @@
+[Ask]
+PID=138
+Socket=/run/systemd/ask-password//sck.3c63f576bc611655
+AcceptCached=0
+Echo=0
+NotAfter=0
+Silent=0
+Message=Please enter passphrase for disk root:
+Icon=drive-harddisk
+Id=cryptsetup:/dev/disk/by-uuid/6d6c656d-766d-4000-8000-0000726f6f74

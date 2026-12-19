@@ -1,0 +1,435 @@
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use proptest::prelude::*;
+
+use super::*;
+
+fn at(ms: u64) -> Time {
+    Time(Duration::from_millis(ms))
+}
+
+fn request(file: &str, id: &str) -> Request {
+    Request {
+        file: file.to_owned(),
+        socket: format!("sck.{file}"),
+        message: "Please enter passphrase for disk root:".to_owned(),
+        id: id.to_owned(),
+        kind: Kind::Passphrase,
+        target: Some("root".to_owned()),
+        echo: false,
+        not_after: None,
+        accept_cached: false,
+        pid: Some(1),
+    }
+}
+
+/// A splash that holds the display, with one output, and a prompt drawn on it.
+fn prompted() -> Splash {
+    let mut splash = Splash::new();
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    splash.on(Event::Started, at(0));
+    splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(0));
+    splash.on(Event::Flipped(OutputId(1)), at(0));
+    splash
+}
+
+fn draws(actions: &[Action]) -> Vec<&View> {
+    actions.iter().filter_map(|action| if let Action::Draw { view, .. } = action { Some(view) } else { None }).collect()
+}
+
+#[test]
+fn holds_the_display_once_there_is_a_screen() {
+    let mut splash = Splash::new();
+    assert_eq!(splash.on(Event::Started, at(0)), [Action::Ready]);
+    assert_eq!(splash.on(Event::OutputAdded(OutputId(1)), at(5)), [Action::Hold]);
+    assert_eq!(splash.on(Event::OutputAdded(OutputId(2)), at(6)), []);
+    assert_eq!(splash.on(Event::Started, at(7)), [], "started once");
+
+    let mut splash = Splash::new();
+    assert_eq!(splash.on(Event::OutputAdded(OutputId(1)), at(0)), []);
+    assert_eq!(splash.on(Event::Started, at(0)), [Action::Hold, Action::Ready]);
+}
+
+#[test]
+fn draws_nothing_until_there_is_a_prompt() {
+    let mut splash = Splash::new();
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    let actions = splash.on(Event::Started, at(0));
+    assert!(draws(&actions).is_empty(), "{actions:?}");
+    let actions = splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(10));
+    let views = draws(&actions);
+    assert_eq!(views.len(), 1);
+    let prompt = views[0].prompt.as_ref().unwrap();
+    assert_eq!((prompt.target.as_deref(), prompt.length, prompt.failed), (Some("root"), 0, 0));
+}
+
+#[test]
+fn waits_for_the_flip_before_drawing_again() {
+    let mut splash = prompted();
+    assert_eq!(draws(&splash.on(Event::Edit(Edit::Insert), at(1))).len(), 1);
+    assert_eq!(splash.on(Event::Edit(Edit::Insert), at(2)), [Action::Secret(SecretEdit::Insert)]);
+    let actions = splash.on(Event::Flipped(OutputId(1)), at(3));
+    assert_eq!(draws(&actions)[0].prompt.as_ref().unwrap().length, 2);
+}
+
+#[test]
+fn answers_and_wipes() {
+    let mut splash = prompted();
+    assert_eq!(splash.on(Event::Edit(Edit::Submit), at(1)), [], "an empty passphrase is not sent");
+    splash.on(Event::Edit(Edit::Insert), at(1));
+    splash.on(Event::Edit(Edit::Insert), at(1));
+    splash.on(Event::Edit(Edit::Erase), at(1));
+    let actions = splash.on(Event::Edit(Edit::Submit), at(2));
+    assert_eq!(actions[..2], [Action::Answer { socket: "sck.ask.1".into() }, Action::Secret(SecretEdit::Wipe)]);
+    assert_eq!(splash.typed(), 0);
+    assert!(splash.view().prompt.unwrap().checking);
+    assert_eq!(splash.on(Event::Edit(Edit::Insert), at(3)), [], "an answered prompt takes no more keys");
+}
+
+#[test]
+fn shows_a_wrong_answer_without_blinking() {
+    let mut splash = prompted();
+    splash.on(Event::Edit(Edit::Insert), at(1));
+    splash.on(Event::Edit(Edit::Submit), at(1));
+    splash.on(Event::Withdrawn { file: "ask.1".into() }, at(100));
+    let checking = splash.view().prompt.unwrap();
+    assert!(checking.checking);
+    // Until systemd-cryptsetup ends or asks again, however long it takes.
+    assert_eq!(splash.next_deadline(), Some(at(100) + CHECKING_AT_MOST));
+
+    splash.on(Event::Asked(request("ask.2", "cryptsetup:/dev/vda")), at(4000));
+    let retry = splash.view().prompt.unwrap();
+    assert_eq!((retry.failed, retry.checking, retry.length), (1, false, 0));
+}
+
+#[test]
+fn lets_the_checking_prompt_go_when_the_asker_ends() {
+    let mut splash = prompted();
+    splash.on(Event::Edit(Edit::Insert), at(1));
+    splash.on(Event::Edit(Edit::Submit), at(1));
+    splash.on(Event::Withdrawn { file: "ask.1".into() }, at(100));
+    splash.on(Event::Flipped(OutputId(1)), at(101));
+    splash.on(Event::Flipped(OutputId(1)), at(117));
+    assert_eq!(splash.on(Event::Exited { pid: 2 }, at(300)), [], "somebody else");
+    let actions = splash.on(Event::Exited { pid: 1 }, at(400));
+    assert_eq!(draws(&actions), [&View { prompt: None }]);
+    assert_eq!(splash.next_deadline(), None);
+}
+
+#[test]
+fn lets_the_checking_prompt_go_after_a_while() {
+    let mut splash = Splash::new();
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    splash.on(Event::Started, at(0));
+    let mut nameless = request("ask.1", "cryptsetup:/dev/vda");
+    nameless.pid = None;
+    splash.on(Event::Asked(nameless), at(1));
+    splash.on(Event::Edit(Edit::Insert), at(2));
+    splash.on(Event::Edit(Edit::Submit), at(3));
+    splash.on(Event::Withdrawn { file: "ask.1".into() }, at(100));
+    assert_eq!(splash.next_deadline(), Some(at(100) + CHECKING));
+    splash.on(Event::Flipped(OutputId(1)), at(101));
+    splash.on(Event::Flipped(OutputId(1)), at(117));
+    let actions = splash.on(Event::Tick, at(100) + CHECKING);
+    assert_eq!(draws(&actions), [&View { prompt: None }]);
+    assert_eq!(splash.next_deadline(), None);
+}
+
+#[test]
+fn wipes_when_another_agent_answers() {
+    let mut splash = prompted();
+    splash.on(Event::Edit(Edit::Insert), at(1));
+    let actions = splash.on(Event::Withdrawn { file: "ask.1".into() }, at(2));
+    assert_eq!(actions[0], Action::Secret(SecretEdit::Wipe));
+    assert_eq!(splash.typed(), 0);
+    assert_eq!(splash.view().prompt, None, "not ours to check");
+}
+
+#[test]
+fn wipes_when_the_question_expires() {
+    let mut splash = prompted();
+    let mut expiring = request("ask.2", "cryptsetup:/dev/vdb");
+    expiring.not_after = Some(at(5000));
+    splash.on(Event::Withdrawn { file: "ask.1".into() }, at(1));
+    splash.on(Event::Asked(expiring), at(1));
+    splash.on(Event::Edit(Edit::Insert), at(2));
+    assert_eq!(splash.next_deadline(), Some(at(5000)));
+    let actions = splash.on(Event::Tick, at(5000));
+    assert_eq!(actions[0], Action::Secret(SecretEdit::Wipe));
+    assert_eq!(splash.view().prompt, None);
+}
+
+#[test]
+fn answers_the_oldest_request_first() {
+    let mut splash = prompted();
+    splash.on(Event::Asked(request("ask.2", "cryptsetup:/dev/vdb")), at(1));
+    assert_eq!(splash.view().prompt.unwrap().waiting, 1);
+    splash.on(Event::Edit(Edit::Insert), at(2));
+    let actions = splash.on(Event::Edit(Edit::Submit), at(3));
+    assert_eq!(actions[0], Action::Answer { socket: "sck.ask.1".into() });
+    splash.on(Event::Withdrawn { file: "ask.1".into() }, at(4));
+    let prompt = splash.view().prompt.unwrap();
+    assert_eq!((prompt.waiting, prompt.checking), (0, false), "the next one is shown at once");
+}
+
+#[test]
+fn gives_the_console_back_when_no_screen_is_left() {
+    let mut splash = prompted();
+    splash.on(Event::Edit(Edit::Insert), at(1));
+    assert_eq!(splash.on(Event::OutputRemoved(OutputId(1)), at(10)), []);
+    assert_eq!(splash.next_deadline(), Some(at(10) + NO_SCREEN));
+    assert_eq!(splash.on(Event::Tick, at(500)), []);
+    let actions = splash.on(Event::Tick, at(10) + NO_SCREEN);
+    assert_eq!(actions, [Action::Secret(SecretEdit::Wipe), Action::LetGo { console: true }]);
+    assert_eq!(splash.on(Event::Edit(Edit::Insert), at(1100)), []);
+    assert_eq!(splash.on(Event::OutputAdded(OutputId(2)), at(1200))[0], Action::Hold);
+}
+
+#[test]
+fn a_new_screen_in_time_keeps_the_display() {
+    let mut splash = prompted();
+    splash.on(Event::OutputRemoved(OutputId(1)), at(10));
+    let actions = splash.on(Event::OutputAdded(OutputId(2)), at(900));
+    assert_eq!(draws(&actions).len(), 1);
+    assert_eq!(splash.on(Event::Tick, at(10) + NO_SCREEN), []);
+}
+
+#[test]
+fn leaves_on_sigterm() {
+    let mut splash = prompted();
+    splash.on(Event::Edit(Edit::Insert), at(1));
+    let actions = splash.on(Event::Terminate, at(2));
+    assert_eq!(actions, [Action::Secret(SecretEdit::Wipe), Action::LetGo { console: true }, Action::Exit]);
+    assert_eq!(splash.on(Event::Asked(request("ask.2", "x")), at(3)), []);
+    assert_eq!(splash.next_deadline(), None);
+}
+
+#[test]
+fn lets_the_vt_switch_and_redraws_after() {
+    let mut splash = prompted();
+    splash.on(Event::Edit(Edit::Insert), at(1));
+    splash.on(Event::Flipped(OutputId(1)), at(1));
+    assert_eq!(splash.on(Event::SwitchVt(2), at(2)), [], "not in the initramfs");
+    splash.on(Event::RealRoot, at(3));
+    assert_eq!(splash.on(Event::SwitchVt(2), at(4)), [Action::SwitchVt(2)]);
+    assert_eq!(splash.on(Event::VtRelease, at(5)), [Action::AllowSwitch]);
+    assert_eq!(splash.on(Event::Edit(Edit::Insert), at(6)), [], "keys belong to the other VT");
+    let actions = splash.on(Event::VtAcquire, at(7));
+    assert_eq!(actions[0], Action::TakeBack);
+    assert_eq!(draws(&actions)[0].prompt.as_ref().unwrap().length, 1);
+}
+
+#[test]
+fn shows_caps_lock_and_the_layout() {
+    let mut splash = prompted();
+    let actions = splash.on(Event::Locks(Locks { caps_lock: true, layout: Some("fr".into()) }), at(1));
+    let prompt = draws(&actions)[0].prompt.clone().unwrap();
+    assert_eq!((prompt.caps_lock, prompt.layout.as_deref()), (true, Some("fr")));
+}
+
+#[test]
+fn caps_the_length() {
+    let mut splash = prompted();
+    for _ in 0..MAX_CHARS {
+        splash.on(Event::Edit(Edit::Insert), at(1));
+    }
+    assert_eq!(splash.on(Event::Edit(Edit::Insert), at(1)), []);
+    assert_eq!(splash.typed(), MAX_CHARS);
+}
+
+// The properties, over any order of events.
+
+fn any_event() -> impl Strategy<Value = Event> {
+    let output = (0u32..3).prop_map(OutputId);
+    let file = (0u8..3).prop_map(|n| format!("ask.{n}"));
+    let pid = proptest::option::of(1u32..3);
+    let asked = (file.clone(), 0u8..2, any::<bool>(), proptest::option::of(0u64..20_000), pid).prop_map(
+        |(file, id, echo, not_after, pid)| {
+            let mut request = request(&file, &format!("cryptsetup:/dev/vd{id}"));
+            request.echo = echo;
+            request.not_after = not_after.map(at);
+            request.pid = pid;
+            Event::Asked(request)
+        },
+    );
+    let edit = prop_oneof![
+        8 => Just(Edit::Insert),
+        2 => Just(Edit::Erase),
+        1 => Just(Edit::Clear),
+        2 => Just(Edit::Submit),
+        1 => Just(Edit::Escape),
+    ];
+    prop_oneof![
+        1 => Just(Event::Started),
+        2 => output.clone().prop_map(Event::OutputAdded),
+        1 => output.clone().prop_map(Event::OutputRemoved),
+        3 => output.prop_map(Event::Flipped),
+        2 => asked,
+        1 => file.prop_map(|file| Event::Withdrawn { file }),
+        10 => edit.prop_map(Event::Edit),
+        1 => (any::<bool>(), any::<bool>()).prop_map(|(caps_lock, two)| Event::Locks(Locks {
+            caps_lock,
+            layout: two.then(|| "fr".to_owned()),
+        })),
+        1 => Just(Event::VtRelease),
+        1 => Just(Event::VtAcquire),
+        1 => (1u32..7).prop_map(Event::SwitchVt),
+        1 => Just(Event::RealRoot),
+        1 => (1u32..3).prop_map(|pid| Event::Exited { pid }),
+        1 => Just(Event::CtrlAltDelete),
+        1 => Just(Event::Tick),
+    ]
+}
+
+/// Events, each with the milliseconds since the one before, and maybe a
+/// `SIGTERM` at the end.
+fn any_run() -> impl Strategy<Value = Vec<(u64, Event)>> {
+    let step = (prop_oneof![3 => 0u64..50, 1 => 0u64..4000], any_event());
+    (proptest::collection::vec(step, 0..80), any::<bool>()).prop_map(|(mut steps, terminate)| {
+        if terminate {
+            steps.push((0, Event::Terminate));
+        }
+        steps
+    })
+}
+
+/// What the actions say, kept apart from the splash's own state.
+#[derive(Default)]
+struct Model {
+    held: bool,
+    /// Another VT is in front.
+    away: bool,
+    typed: u32,
+    flipping: BTreeSet<OutputId>,
+    outputs: BTreeSet<OutputId>,
+    drawn: std::collections::BTreeMap<OutputId, View>,
+    asked: bool,
+    taken_back: bool,
+    ready: u32,
+    exited: bool,
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 1000, ..ProptestConfig::default() })]
+
+    #[test]
+    fn keeps_its_promises(run in any_run()) {
+        let mut splash = Splash::new();
+        let mut model = Model::default();
+        let mut now = at(0);
+        for (wait, event) in run {
+            now = now + Duration::from_millis(wait);
+            match &event {
+                Event::OutputAdded(id) => { model.outputs.insert(*id); }
+                Event::OutputRemoved(id) => {
+                    model.outputs.remove(id);
+                    model.flipping.remove(id);
+                    model.drawn.remove(id);
+                }
+                Event::Flipped(id) => { model.flipping.remove(id); }
+                Event::Asked(_) => model.asked = true,
+                _ => {}
+            }
+            let actions = splash.on(event.clone(), now);
+            prop_assert!(!model.exited || actions.is_empty(), "acted after exiting: {actions:?}");
+            let view = splash.view();
+            let mut answered = false;
+            for action in &actions {
+                match action {
+                    Action::Ready => model.ready += 1,
+                    Action::Hold => {
+                        prop_assert!(!model.held && !model.away, "held twice");
+                        model.held = true;
+                    }
+                    Action::LetGo { .. } => {
+                        prop_assert!(model.held || model.away, "let go of what it did not hold");
+                        prop_assert_eq!(model.typed, 0, "let go before wiping");
+                        model.held = false;
+                        model.away = false;
+                    }
+                    Action::AllowSwitch => {
+                        prop_assert!(model.held);
+                        model.held = false;
+                        model.away = true;
+                    }
+                    Action::TakeBack => {
+                        prop_assert!(model.away);
+                        model.held = true;
+                        model.away = false;
+                        model.taken_back = true;
+                        model.flipping.clear();
+                    }
+                    Action::Draw { output, view: drawn } => {
+                        prop_assert!(model.held, "drew without the display");
+                        prop_assert!(model.outputs.contains(output), "drew on an output that is gone");
+                        prop_assert!(model.flipping.insert(*output), "drew while a frame was on its way");
+                        prop_assert!(model.asked || model.taken_back, "drew before there was anything new");
+                        prop_assert_eq!(drawn, &view, "drew an old view");
+                        model.drawn.insert(*output, drawn.clone());
+                    }
+                    Action::Secret(SecretEdit::Insert) => {
+                        model.typed += 1;
+                        prop_assert!(model.typed <= MAX_CHARS);
+                    }
+                    Action::Secret(SecretEdit::Erase) => {
+                        prop_assert!(model.typed > 0, "erased nothing");
+                        model.typed -= 1;
+                    }
+                    Action::Secret(SecretEdit::Wipe) => model.typed = 0,
+                    Action::Answer { .. } => {
+                        prop_assert!(model.held);
+                        // The answered prompt is still in front, saying that it is being checked.
+                        prop_assert!(model.typed > 0 || view.prompt.as_ref().is_some_and(|prompt| prompt.echo && prompt.checking),
+                            "sent an empty passphrase");
+                        answered = true;
+                    }
+                    Action::SwitchVt(_) => prop_assert!(model.held),
+                    Action::CtrlAltDelete => {}
+                    Action::Exit => {
+                        prop_assert_eq!(model.typed, 0, "exited before wiping");
+                        model.exited = true;
+                    }
+                }
+            }
+            prop_assert!(!answered || model.typed == 0, "kept the passphrase after answering");
+            prop_assert_eq!(model.typed, splash.typed());
+            prop_assert!(model.ready <= 1);
+            if model.exited {
+                prop_assert!(!model.held && !model.away);
+                prop_assert_eq!(splash.next_deadline(), None);
+                continue;
+            }
+
+            // What was typed belongs to the prompt in front, which takes keys.
+            // It stays while another VT is in front: the prompt is still open.
+            let open = view.prompt.as_ref().filter(|prompt| !prompt.checking);
+            if !(model.held || model.away) || open.is_none() {
+                prop_assert_eq!(model.typed, 0, "kept keys with no prompt to take them");
+            }
+            if let Some(prompt) = &view.prompt {
+                prop_assert_eq!(prompt.length, model.typed);
+                prop_assert!(prompt.not_after.is_none_or(|not_after| not_after > now), "showed an expired question");
+            }
+
+            // Every screen is up to date, but for frames on their way.
+            if model.held {
+                for output in &model.outputs {
+                    if model.flipping.contains(output) {
+                        continue;
+                    }
+                    match model.drawn.get(output) {
+                        Some(drawn) => prop_assert_eq!(drawn, &view, "left an old frame on screen"),
+                        None => prop_assert!(view.prompt.is_none(), "left a prompt undrawn"),
+                    }
+                }
+            }
+
+            // A prompt nobody can see is given to the console in time.
+            if model.held && model.outputs.is_empty() && open.is_some() {
+                let deadline = splash.next_deadline();
+                prop_assert!(deadline.is_some_and(|deadline| deadline <= now + NO_SCREEN), "no deadline: {deadline:?}");
+            }
+        }
+    }
+}

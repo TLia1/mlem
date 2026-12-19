@@ -1,0 +1,16 @@
+[package]
+name = "mlem-vm-scenario"
+description = "The agent of cargo xtask test in the test VM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "time"] }
+
+[lints]
+workspace = true

@@ -16,9 +16,12 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# No libraries yet: KMS goes through the drm crate's ioctls, and Slint's
-# fontconfig is only loaded at run time, never linked (tests/vm/first-frame).
-# The VM's probes and scenarios need KVM, and are not run here
+# One library: mlemd and mlem link libxkbcommon. KMS goes through the drm
+# crate's ioctls, and Slint's fontconfig is only loaded at run time, never
+# linked (tests/vm/first-frame). The keyboard's tests read xkeyboard-config's
+# layouts and X11's Compose tables, as mlem bundle does on a real system.
+# The state machine's property tests are among the unit tests. The VM's
+# probes and scenarios need KVM, and are not run here
 # (docs/development/testing.md).
 jobs:
   lint:
@@ -38,5 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
+      - name: Install libxkbcommon, xkeyboard-config and X11's Compose tables
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xkb-data libx11-data
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked

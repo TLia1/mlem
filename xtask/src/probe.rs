@@ -184,6 +184,8 @@ fn boots(question: Question, gpus: &[Gpu]) -> Vec<Boot> {
 
 fn try_boot(boot: &Boot, dir: &Path) -> Result<Seen> {
     let mut arguments = vec![
+        // The probes stand in for Mlem.
+        "mlem.enable=0".to_owned(),
         format!("mlem.vm.probe={}", boot.probe),
         "mlem.vm.monitor".to_owned(),
         "systemd.wants=mlem-vm-journal.service".to_owned(),
@@ -198,6 +200,7 @@ fn try_boot(boot: &Boot, dir: &Path) -> Result<Seen> {
         probe: true,
         snapshot: true,
         paused: true,
+        vconsole: None,
     };
     let mut running = vm.prepare(dir, false)?.start()?;
     let filmed = boot.gpu != Gpu::VirtioVgaGl;

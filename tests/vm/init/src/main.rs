@@ -69,6 +69,14 @@ fn run() -> Result<()> {
         "--pbkdf", "argon2id", "--pbkdf-memory", "65536", "--pbkdf-parallel", "1", "--pbkdf-force-iterations", "4",
         key, DISK,
     ])?;
+    // A second passphrase with a dead key on a French keyboard, for the
+    // scenario `layout` (docs/development/testing.md).
+    #[rustfmt::skip]
+    run_program("cryptsetup", &[
+        "luksAddKey", "--batch-mode",
+        "--pbkdf", "argon2id", "--pbkdf-memory", "65536", "--pbkdf-parallel", "1", "--pbkdf-force-iterations", "4",
+        key, DISK, "/setup/second-passphrase",
+    ])?;
     run_program("cryptsetup", &["open", key, DISK, MAPPED])?;
     let device = format!("/dev/mapper/{MAPPED}");
     run_program("mkfs.ext4", &["-q", "-L", "mlem-vm-root", &device])?;

@@ -16,6 +16,20 @@ const ALLOWED: &[&str] = &[
     "libc",
     "linux-raw-sys",
     "rustix",
+    // KMS: the ioctls, with their types. `bytemuck` comes with `drm`.
+    "bytemuck",
+    "drm",
+    "drm-ffi",
+    "drm-fourcc",
+    "drm-sys",
+    // The keymap, read with libxkbcommon (docs/design/input.md).
+    "xkbcommon",
+    "xkeysym",
+    // The plain look's text. The others come with `fontdue`.
+    "core_maths",
+    "fontdue",
+    "libm",
+    "ttf-parser",
     // The messages. `cobs` and `thiserror` come with `postcard`.
     "cobs",
     "postcard",

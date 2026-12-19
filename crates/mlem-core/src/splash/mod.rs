@@ -1,0 +1,574 @@
+//! The splash as a state machine (docs/design/architecture.md, "The splash
+//! is a state machine"): events go in, actions come out. It knows how many
+//! characters were typed, never which: `mlemd` keeps those, and does what
+//! [`Action::Secret`] and [`Action::Answer`] say with them.
+//!
+//! M1 has the plain look's events: outputs, the VT, keys, password
+//! requests, `SIGTERM`, and time.
+
+#[cfg(test)]
+mod tests;
+
+use std::time::Duration;
+
+use crate::ask::{Kind, Request};
+use crate::secret::MAX_CHARS;
+
+/// `CLOCK_MONOTONIC`, as systemd's `NotAfter=` has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Time(pub Duration);
+
+impl std::ops::Add<Duration> for Time {
+    type Output = Self;
+
+    fn add(self, other: Duration) -> Self {
+        Self(self.0 + other)
+    }
+}
+
+/// An output that `mlemd` can draw on: a connected monitor of a card, which
+/// took Mlem's first commit without a mode-set, or may be given one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OutputId(pub u32);
+
+/// How long a prompt waits for a screen before Mlem lets go of the display,
+/// so that systemd's console agent can answer: a card that goes away and a
+/// new one that takes over leave a moment without any.
+pub const NO_SCREEN: Duration = Duration::from_secs(1);
+
+/// How long an answered prompt stays, saying that it is being checked,
+/// after systemd has taken the answer: a wrong passphrase brings a new
+/// request with the same `Id`, and the prompt should not blink meanwhile.
+/// It stays until the process that asked ends ([`Event::Exited`]), as
+/// systemd-cryptsetup does once the disk is open, or asks again, which
+/// takes about 2 s for each of the disk's key slots on a real machine. A
+/// request that names no process gets [`CHECKING`].
+pub const CHECKING_AT_MOST: Duration = Duration::from_secs(30);
+pub const CHECKING: Duration = Duration::from_secs(3);
+
+/// What happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The devices that were there at the start have been reported.
+    Started,
+    OutputAdded(OutputId),
+    /// It went away, or refused a frame; it keeps what it shows.
+    OutputRemoved(OutputId),
+    /// The last frame drawn on it is on screen.
+    Flipped(OutputId),
+    Asked(Request),
+    /// The request's file has gone: answered, by Mlem or another agent, or
+    /// given up.
+    Withdrawn {
+        file: String,
+    },
+    Edit(Edit),
+    Locks(Locks),
+    /// Somebody wants to switch to another VT (`VT_PROCESS`'s release signal).
+    VtRelease,
+    /// Mlem's VT is in front again.
+    VtAcquire,
+    /// Ctrl+Alt and a function key.
+    SwitchVt(u32),
+    /// The initramfs is over: PID 1's root is the real one.
+    RealRoot,
+    /// A process that asked for a passphrase has ended (`PID=` of its
+    /// request).
+    Exited {
+        pid: u32,
+    },
+    CtrlAltDelete,
+    /// `SIGTERM`: leave, and give the console back.
+    Terminate,
+    /// A deadline from [`Splash::next_deadline`] has passed, or might have.
+    Tick,
+}
+
+/// What a key does to a prompt (docs/design/input.md, "Keys"). A character
+/// is only `Insert`: which one stays in `mlemd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    Insert,
+    /// Backspace.
+    Erase,
+    /// Ctrl+U.
+    Clear,
+    /// Enter.
+    Submit,
+    /// Esc: clears the field while a prompt is open.
+    Escape,
+}
+
+/// The keyboard's state that a prompt shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Locks {
+    pub caps_lock: bool,
+    /// The active layout's short name, when there is more than one.
+    pub layout: Option<String>,
+}
+
+/// What to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Tell systemd that the service has started (`READY=1`).
+    Ready,
+    /// Take the display: the VT in graphics mode and `VT_PROCESS`, every
+    /// keyboard grabbed, master of every card.
+    Hold,
+    /// Give it up: keyboards free, master given up. With `console`, the VT
+    /// goes back to text, so that the console can be read.
+    LetGo {
+        console: bool,
+    },
+    /// Draw this on the output, and commit it.
+    Draw {
+        output: OutputId,
+        view: View,
+    },
+    /// Do this to what was typed.
+    Secret(SecretEdit),
+    /// Send `+` and what was typed to this socket in the requests' folder.
+    Answer {
+        socket: String,
+    },
+    /// The VT may switch away: master and keyboards given up, then `VT_RELDISP`.
+    AllowSwitch,
+    /// Mlem's VT is back: acknowledge it, take master and keyboards again.
+    TakeBack,
+    SwitchVt(u32),
+    CtrlAltDelete,
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretEdit {
+    /// Keep the character just typed.
+    Insert,
+    Erase,
+    /// Forget all of it: the field was cleared, the prompt went away, or
+    /// the answer was sent.
+    Wipe,
+}
+
+/// What the screen shows. There is no field for what was typed, only for
+/// how much: that is the rule that keeps the passphrase off the screen and,
+/// from M4 on, out of the renderer (docs/design/architecture.md, "Messages").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct View {
+    pub prompt: Option<PromptView>,
+}
+
+/// A prompt, as docs/design/unlocking.md, "What the theme sees" has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptView {
+    pub kind: Kind,
+    pub message: String,
+    /// The disk's name, if the question gives it.
+    pub target: Option<String>,
+    /// Characters typed so far.
+    pub length: u32,
+    /// What is typed may be shown: `mlemd` shows it from its own buffer.
+    pub echo: bool,
+    /// Wrong answers to this disk so far.
+    pub failed: u32,
+    /// The answer has gone to systemd, which is checking it.
+    pub checking: bool,
+    pub caps_lock: bool,
+    pub layout: Option<String>,
+    /// When the question expires, on `CLOCK_MONOTONIC`.
+    pub not_after: Option<Time>,
+    /// Other requests behind this one.
+    pub waiting: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Display {
+    /// Not Mlem's: no screen yet, or none any more.
+    Free,
+    Held,
+    /// Another VT is in front.
+    Away,
+    /// After `Terminate`.
+    Gone,
+}
+
+#[derive(Debug)]
+struct Output {
+    id: OutputId,
+    /// The view last drawn on it; None before Mlem's first frame there.
+    drawn: Option<View>,
+    /// A frame is on its way to the screen.
+    flipping: bool,
+}
+
+#[derive(Debug)]
+struct Prompt {
+    request: Request,
+    failed: u32,
+    answered: bool,
+}
+
+/// An answered request whose file has gone, while systemd checks the answer.
+#[derive(Debug)]
+struct Checking {
+    view: PromptView,
+    id: String,
+    /// The process that asked, which ends once the disk is open.
+    pid: Option<u32>,
+    until: Time,
+}
+
+/// The splash's state. [`Splash::on`] is the only place that decides what
+/// happens next.
+#[derive(Debug)]
+pub struct Splash {
+    started: bool,
+    display: Display,
+    outputs: Vec<Output>,
+    /// Open requests, the oldest first: it is the one shown.
+    prompts: Vec<Prompt>,
+    /// The file of the request that what was typed belongs to.
+    typing_for: Option<String>,
+    typed: u32,
+    checking: Option<Checking>,
+    /// Requests seen per `Id`: a second one is a retry after a wrong answer.
+    seen: Vec<(String, u32)>,
+    locks: Locks,
+    real_root: bool,
+    /// Since when a prompt has been open with the display held and no output.
+    screenless_since: Option<Time>,
+}
+
+impl Default for Splash {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Splash {
+    pub fn new() -> Self {
+        Self {
+            started: false,
+            display: Display::Free,
+            outputs: Vec::new(),
+            prompts: Vec::new(),
+            typing_for: None,
+            typed: 0,
+            checking: None,
+            seen: Vec::new(),
+            locks: Locks::default(),
+            real_root: false,
+            screenless_since: None,
+        }
+    }
+
+    /// The only place that decides what happens next.
+    pub fn on(&mut self, event: Event, now: Time) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.display == Display::Gone {
+            return actions;
+        }
+        // An expired question takes no answer, nor keys.
+        self.expire(now);
+        self.forget_stale(&mut actions);
+        match event {
+            Event::Started if self.started => {}
+            Event::Started => {
+                self.started = true;
+                if !self.outputs.is_empty() {
+                    self.hold(&mut actions);
+                }
+                actions.push(Action::Ready);
+            }
+            Event::OutputAdded(id) => {
+                if !self.outputs.iter().any(|output| output.id == id) {
+                    self.outputs.push(Output { id, drawn: None, flipping: false });
+                }
+                if self.started && self.display == Display::Free {
+                    self.hold(&mut actions);
+                }
+            }
+            Event::OutputRemoved(id) => self.outputs.retain(|output| output.id != id),
+            Event::Flipped(id) => {
+                if let Some(output) = self.outputs.iter_mut().find(|output| output.id == id) {
+                    output.flipping = false;
+                }
+            }
+            Event::Asked(request) => self.asked(request),
+            Event::Exited { pid } => {
+                if self.checking.as_ref().is_some_and(|checking| checking.pid == Some(pid)) {
+                    self.checking = None;
+                }
+            }
+            Event::Withdrawn { file } => self.withdrawn(&file, now),
+            Event::Edit(edit) => self.edit(edit, &mut actions),
+            Event::Locks(locks) => self.locks = locks,
+            Event::VtRelease => {
+                if self.display == Display::Held {
+                    self.display = Display::Away;
+                    actions.push(Action::AllowSwitch);
+                }
+            }
+            Event::VtAcquire => {
+                if self.display == Display::Away {
+                    self.display = Display::Held;
+                    actions.push(Action::TakeBack);
+                    // Somebody else drew meanwhile: every output needs a frame.
+                    for output in &mut self.outputs {
+                        output.drawn = Some(View { prompt: Some(placeholder()) });
+                        output.flipping = false;
+                    }
+                }
+            }
+            Event::SwitchVt(target) => {
+                // Only once in the real root: in the initramfs there is nothing on the other VTs.
+                if self.real_root && self.display == Display::Held {
+                    actions.push(Action::SwitchVt(target));
+                }
+            }
+            Event::RealRoot => self.real_root = true,
+            Event::CtrlAltDelete => actions.push(Action::CtrlAltDelete),
+            Event::Terminate => {
+                actions.push(Action::Secret(SecretEdit::Wipe));
+                self.typed = 0;
+                if matches!(self.display, Display::Held | Display::Away) {
+                    actions.push(Action::LetGo { console: true });
+                }
+                self.display = Display::Gone;
+                actions.push(Action::Exit);
+                return actions;
+            }
+            Event::Tick => {}
+        }
+        self.expire(now);
+        self.settle(now, &mut actions);
+        actions
+    }
+
+    /// When [`Event::Tick`] is due next.
+    pub fn next_deadline(&self) -> Option<Time> {
+        if self.display == Display::Gone {
+            return None;
+        }
+        let expiring = self.prompts.iter().filter_map(|prompt| prompt.request.not_after);
+        let checking = self.checking.as_ref().map(|checking| checking.until);
+        let screenless = self.screenless_since.map(|since| since + NO_SCREEN);
+        expiring.chain(checking).chain(screenless).min()
+    }
+
+    /// What the screen should show now.
+    pub fn view(&self) -> View {
+        let prompt = match (self.prompts.first(), &self.checking) {
+            (Some(prompt), _) => Some(PromptView {
+                kind: prompt.request.kind,
+                message: prompt.request.message.clone(),
+                target: prompt.request.target.clone(),
+                length: if self.typing_for.as_deref() == Some(&prompt.request.file) { self.typed } else { 0 },
+                echo: prompt.request.echo,
+                failed: prompt.failed,
+                checking: prompt.answered,
+                caps_lock: self.locks.caps_lock,
+                layout: self.locks.layout.clone(),
+                not_after: prompt.request.not_after,
+                waiting: u32::try_from(self.prompts.len() - 1).unwrap_or(u32::MAX),
+            }),
+            (None, Some(checking)) => Some(PromptView {
+                caps_lock: self.locks.caps_lock,
+                layout: self.locks.layout.clone(),
+                ..checking.view.clone()
+            }),
+            (None, None) => None,
+        };
+        View { prompt }
+    }
+
+    /// How many characters `mlemd` should hold.
+    pub fn typed(&self) -> u32 {
+        self.typed
+    }
+
+    fn hold(&mut self, actions: &mut Vec<Action>) {
+        self.display = Display::Held;
+        actions.push(Action::Hold);
+    }
+
+    fn asked(&mut self, request: Request) {
+        if let Some(prompt) = self.prompts.iter_mut().find(|prompt| prompt.request.file == request.file) {
+            // The same file again: written once more, nothing is new.
+            prompt.request = request;
+            return;
+        }
+        let failed = match self.seen.iter_mut().find(|(id, _)| !request.id.is_empty() && *id == request.id) {
+            Some((_, count)) => {
+                *count += 1;
+                *count - 1
+            }
+            None => {
+                self.seen.push((request.id.clone(), 1));
+                0
+            }
+        };
+        if self.checking.as_ref().is_some_and(|checking| checking.id == request.id) {
+            self.checking = None;
+        }
+        self.prompts.push(Prompt { request, failed, answered: false });
+    }
+
+    fn withdrawn(&mut self, file: &str, now: Time) {
+        let Some(index) = self.prompts.iter().position(|prompt| prompt.request.file == file) else { return };
+        let prompt = self.prompts.remove(index);
+        if prompt.answered && index == 0 {
+            let mut view = self.view_of(&prompt);
+            view.checking = true;
+            // Answered: there is nothing left to count down.
+            view.not_after = None;
+            let pid = prompt.request.pid;
+            let until = now + if pid.is_some() { CHECKING_AT_MOST } else { CHECKING };
+            self.checking = Some(Checking { view, id: prompt.request.id.clone(), pid, until });
+        }
+    }
+
+    fn view_of(&self, prompt: &Prompt) -> PromptView {
+        PromptView {
+            kind: prompt.request.kind,
+            message: prompt.request.message.clone(),
+            target: prompt.request.target.clone(),
+            length: 0,
+            echo: prompt.request.echo,
+            failed: prompt.failed,
+            checking: prompt.answered,
+            caps_lock: self.locks.caps_lock,
+            layout: self.locks.layout.clone(),
+            not_after: prompt.request.not_after,
+            waiting: 0,
+        }
+    }
+
+    fn edit(&mut self, edit: Edit, actions: &mut Vec<Action>) {
+        // Keys typed while no prompt is open are not kept (docs/design/unlocking.md, "The secret").
+        if self.display != Display::Held {
+            return;
+        }
+        let Some(prompt) = self.prompts.first_mut() else { return };
+        if prompt.answered {
+            return;
+        }
+        if self.typing_for.is_none() {
+            // What was typed for another prompt has been wiped: see forget_stale.
+            self.typing_for = Some(prompt.request.file.clone());
+        }
+        match edit {
+            Edit::Insert => {
+                if self.typed < MAX_CHARS {
+                    self.typed += 1;
+                    actions.push(Action::Secret(SecretEdit::Insert));
+                }
+            }
+            Edit::Erase => {
+                if self.typed > 0 {
+                    self.typed -= 1;
+                    actions.push(Action::Secret(SecretEdit::Erase));
+                }
+            }
+            Edit::Clear | Edit::Escape => {
+                if self.typed > 0 {
+                    self.typed = 0;
+                    actions.push(Action::Secret(SecretEdit::Wipe));
+                }
+            }
+            Edit::Submit => {
+                // An empty passphrase would only cost one of systemd's tries.
+                if self.typed == 0 && !prompt.request.echo {
+                    return;
+                }
+                prompt.answered = true;
+                actions.push(Action::Answer { socket: prompt.request.socket.clone() });
+                actions.push(Action::Secret(SecretEdit::Wipe));
+                self.typed = 0;
+            }
+        }
+    }
+
+    /// Forgets requests and the checking prompt once their time is up.
+    fn expire(&mut self, now: Time) {
+        self.prompts.retain(|prompt| prompt.request.not_after.is_none_or(|not_after| not_after > now));
+        if self.checking.as_ref().is_some_and(|checking| checking.until <= now) {
+            self.checking = None;
+        }
+    }
+
+    /// The file of the prompt in front, if it takes keys.
+    fn front(&self) -> Option<&str> {
+        self.prompts.first().filter(|prompt| !prompt.answered).map(|prompt| prompt.request.file.as_str())
+    }
+
+    /// What was typed belongs to the prompt in front, or is wiped: that
+    /// prompt was answered, withdrawn or expired, or another came first.
+    fn forget_stale(&mut self, actions: &mut Vec<Action>) {
+        if self.typing_for.is_some() && self.typing_for.as_deref() != self.front() {
+            if self.typed > 0 {
+                actions.push(Action::Secret(SecretEdit::Wipe));
+            }
+            self.typed = 0;
+            self.typing_for = None;
+        }
+    }
+
+    /// After every event: what was typed belongs to the prompt in front or
+    /// is wiped, the display is let go if a prompt has had no screen for too
+    /// long, and every output shows the view.
+    fn settle(&mut self, now: Time, actions: &mut Vec<Action>) {
+        self.forget_stale(actions);
+
+        let waiting = self.display == Display::Held && self.outputs.is_empty() && self.front().is_some();
+        match (waiting, self.screenless_since) {
+            (false, _) => self.screenless_since = None,
+            (true, None) => self.screenless_since = Some(now),
+            (true, Some(since)) if since + NO_SCREEN <= now => {
+                // A prompt that nobody can see: systemd's console agent asks too.
+                self.screenless_since = None;
+                if self.typed > 0 {
+                    actions.push(Action::Secret(SecretEdit::Wipe));
+                }
+                self.typed = 0;
+                self.typing_for = None;
+                self.display = Display::Free;
+                actions.push(Action::LetGo { console: true });
+            }
+            (true, Some(_)) => {}
+        }
+
+        if self.display != Display::Held {
+            return;
+        }
+        let view = self.view();
+        for output in &mut self.outputs {
+            // Rule 3 (docs/design/handoff.md): nothing is drawn until there is something new.
+            let current = output.drawn.as_ref().map_or(view.prompt.is_none(), |drawn| *drawn == view);
+            if current || output.flipping {
+                continue;
+            }
+            output.drawn = Some(view.clone());
+            output.flipping = true;
+            actions.push(Action::Draw { output: output.id, view: view.clone() });
+        }
+    }
+}
+
+/// A view that no real one equals: what an output is taken to show after
+/// somebody else has drawn on it.
+fn placeholder() -> PromptView {
+    PromptView {
+        kind: Kind::Question,
+        message: "\0".to_owned(),
+        target: None,
+        length: u32::MAX,
+        echo: false,
+        failed: u32::MAX,
+        checking: false,
+        caps_lock: false,
+        layout: None,
+        not_after: None,
+        waiting: u32::MAX,
+    }
+}

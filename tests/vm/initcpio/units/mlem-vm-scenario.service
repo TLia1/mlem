@@ -1,0 +1,17 @@
+# The agent of a scenario of cargo xtask test (tests/vm/scenarios). The
+# command line names the scenario, as mlem.vm.scenario=NAME; the agent talks
+# to xtask through the VM's port mlem.probe, from the initramfs into the
+# real root, as mlem.service does.
+[Unit]
+Description=The agent of cargo xtask test
+DefaultDependencies=no
+ConditionKernelCommandLine=mlem.vm.scenario
+Before=sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
+IgnoreOnIsolate=yes
+
+[Service]
+ExecStart=@/usr/lib/mlem-vm/mlem-vm-scenario @mlem-vm-scenario
+KillMode=mixed
+SendSIGKILL=no

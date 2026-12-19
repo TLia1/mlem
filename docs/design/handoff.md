@@ -105,6 +105,13 @@ What the screen shows during the takeover is up to the driver. What is expected,
 
 So "lit" cannot be read from the DRM state on `simpledrm`, and the black frame at the takeover is the fbdev client's, not the driver's. The laptop has still to show what `i915` and its fbdev client do there: `i915` is expected to take the firmware's framebuffer over, which may make the client's frame the same picture.
 
+### What M1 found
+
+In M1's boots `mlemd` holds tty1 in graphics mode on `simpledrm` well before `virtio-gpu` arrives. In every one of them, `virtio-gpu`'s output was dark when `mlemd` opened the card: the fbdev client had not committed its frame. `mlemd`'s first frame there is therefore a mode-set, at the monitor's preferred mode, 1920x1080, where the firmware and Catnip had 1280x800 *(VM)*. The plain look draws nothing before the first request, so nothing of this is seen in M1; for the bridge frame in M3 it matters twice:
+
+- A dark output with no fbdev frame is the best case for the takeover: nothing has been shown since `simpledrm`'s picture. Whether the client holds back because of graphics mode, or for another reason, is for M3's takeover scenarios to settle.
+- Mlem has to choose the mode itself on such an output. To keep Catnip's picture the same size, it should be the mode `simpledrm` had, not the preferred one (the `mode-change` scenario).
+
 ## Rules
 
 Each rule comes from a failure known from Plymouth, Mrrp or Catnip, or from the kernel's code. M3's scenarios test every one of them.

@@ -3,6 +3,7 @@
 //! ```text
 //! cargo xtask vm    [--shell] [--window] [--no-catnip] [--gpu DEVICE] [--film] [--fresh]
 //! cargo xtask probe [--gpu DEVICE…] [QUESTION…]
+//! cargo xtask test  [--gpu DEVICE] [SCENARIO…]
 //! cargo xtask lint
 //! cargo xtask deps
 //! ```
@@ -15,7 +16,9 @@ mod esp;
 mod initramfs;
 mod kernel;
 mod lines;
+mod paths;
 mod probe;
+mod scenarios;
 mod setup;
 mod vm;
 
@@ -41,7 +44,14 @@ enum Cli {
     ///
     /// Each boot leaves its files in target/vm/probe/QUESTION-CARD.
     Probe(ProbeArgs),
-    /// rustfmt check and Clippy (warnings denied), and `deps`.
+    /// Run the scenarios of docs/development/testing.md that Mlem passes so
+    /// far, in the VM: one boot for each, filmed.
+    ///
+    /// Each boot leaves its files in target/vm/test/SCENARIO, with the film
+    /// when it failed; report.txt there has all of it.
+    Test(TestArgs),
+    /// rustfmt check, Clippy (warnings denied), `deps`, and no absolute
+    /// path in mlemd.
     Lint,
     /// Check that nothing but a short list of crates ends up in mlemd.
     Deps,
@@ -83,6 +93,16 @@ struct ProbeArgs {
     questions: Vec<probe::Question>,
 }
 
+#[derive(Debug, Args)]
+struct TestArgs {
+    /// The graphics card, for all but no-gpu.
+    #[arg(long, value_enum, default_value_t = Gpu::VirtioVga)]
+    gpu: Gpu,
+    /// The scenarios to run [default: all].
+    #[arg(value_enum)]
+    scenarios: Vec<scenarios::Scenario>,
+}
+
 /// The VM's graphics card. Each takes over from `simpledrm` differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Gpu {
@@ -95,6 +115,8 @@ pub enum Gpu {
     /// virtio-gpu drawn with OpenGL by this computer's GPU. The camera
     /// cannot see it.
     VirtioVgaGl,
+    /// No graphics card at all: the console is a VT without a screen.
+    None,
 }
 
 impl Gpu {
@@ -107,6 +129,7 @@ impl Gpu {
             Self::Bochs => "bochs",
             Self::Qxl => "qxl",
             Self::VirtioVgaGl => "virtio-vga-gl",
+            Self::None => "none",
         }
     }
 
@@ -116,6 +139,7 @@ impl Gpu {
             Self::VirtioVga | Self::VirtioVgaGl => "virtio_gpu",
             Self::Bochs => "bochs",
             Self::Qxl => "qxl",
+            Self::None => "",
         }
     }
 }
@@ -124,6 +148,7 @@ fn main() -> ExitCode {
     let result = match Cli::parse() {
         Cli::Vm(args) => vm::run(&args),
         Cli::Probe(args) => probe::run(&args),
+        Cli::Test(args) => scenarios::run(&args),
         Cli::Lint => lint(),
         Cli::Deps => deps::check(),
     };
@@ -139,7 +164,8 @@ fn main() -> ExitCode {
 fn lint() -> Result<()> {
     cargo(&["fmt", "--all", "--check"])?;
     cargo(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])?;
-    deps::check()
+    deps::check()?;
+    paths::check()
 }
 
 /// The workspace root (the parent of `xtask/`).

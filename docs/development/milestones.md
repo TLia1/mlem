@@ -51,6 +51,12 @@ An empty project that builds, a VM that boots like a real machine with an encryp
 - `simpledrm` may be the only card for seconds. Mlem has to work entirely on it.
 - Wipe the passphrase on every path out of a prompt: answered, cancelled, expired, withdrawn, and `mlemd` ending.
 - Every descriptor needs close-on-exec, and the renderer, when it comes, needs an explicit list.
+- A card's uevent comes before the card can be opened: `virtio-gpu` answers `ENODEV` for a few milliseconds. Opened once, it would be lost, and with it the screen; `mlemd` tries again every 10 ms for 2 s *(VM)*.
+- The console's question is drawn on any card that nobody is master of, even with tty1 in graphics mode, as soon as `fbcon` takes the console over, which the console agent's first line makes it do *(VM)*.
+- `KD_TEXT` alone does not bring the console back after `mlemd` dies: once `fbcon` has taken the console over, the screen stays black. Text, graphics and text again makes it put its framebuffer back and redraw *(VM)*. `kill-core` then reads the console's question 127 to 145 ms after the kill.
+- systemd 262 writes the ask file's socket as `/run/systemd/ask-password//sck.…`, with two slashes *(VM)*.
+- The console agent's prompt ends with no newline. A test that reads the serial console line by line does not see it until the line is ended.
+- A process that follows PID 1 into the real root finds `/out` and the other mounts of `/etc/fstab` there a moment later. The scenarios' agent sends what it has over the VM's port instead.
 
 ## M2 · Plymouth's place
 

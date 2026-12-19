@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use mlem_vm_camera::{Camera, Qmp};
 
+use crate::cpio::Cpio;
 use crate::lines::Lines;
 use crate::setup::{LUKS_UUID, MAPPED};
 use crate::{Gpu, VmArgs, cargo_command, esp, initramfs, root, setup, target_dir};
@@ -30,7 +31,8 @@ use crate::{Gpu, VmArgs, cargo_command, esp, initramfs, root, setup, target_dir}
 /// under them, are static, so they are built for a named target: otherwise
 /// cargo would link build scripts and procedural macros the same way.
 pub const STATIC_TARGET: &str = "x86_64-unknown-linux-gnu";
-pub const STATIC_PROGRAMS: [&str; 4] = ["mlem-vm-init", "mlem-vm-monitor", "mlem-vm-probes", "mlem-vm-first-frame"];
+pub const STATIC_PROGRAMS: [&str; 5] =
+    ["mlem-vm-init", "mlem-vm-monitor", "mlem-vm-probes", "mlem-vm-first-frame", "mlem-vm-scenario"];
 
 /// The VM's screen, which OVMF, Catnip and the kernel take over.
 const SCREEN: &str = "xres=1920,yres=1080";
@@ -60,6 +62,9 @@ pub struct Vm {
     pub snapshot: bool,
     /// QEMU waits for `cont` over QMP, so that the camera sees the first frame.
     pub paused: bool,
+    /// The `/etc/vconsole.conf` that `mlem bundle` reads for this run,
+    /// instead of the VM's own.
+    pub vconsole: Option<String>,
 }
 
 /// A VM ready to start. The VM's folder is locked for as long as this lives.
@@ -75,6 +80,8 @@ pub struct Prepared {
 #[derive(Debug)]
 pub struct Running {
     pub child: Child,
+    /// The run's folder.
+    pub dir: PathBuf,
     pub qmp: Arc<Mutex<Qmp>>,
     /// When xtask connected to it: the camera's and the lines' time 0.
     pub started: Instant,
@@ -111,6 +118,7 @@ pub fn run(args: &VmArgs) -> Result<()> {
         probe: false,
         snapshot: false,
         paused: args.film,
+        vconsole: None,
     };
     let dir = target_dir().join("vm");
     let prepared = vm.prepare(&dir, args.fresh)?;
@@ -164,6 +172,7 @@ impl Vm {
         let initramfs = initramfs::build(&shared, &kernel)?;
 
         fs::create_dir_all(dir)?;
+        let initramfs = with_bundle(&initramfs, dir, self.vconsole.as_deref())?;
         // Left over from the last run, and all made here.
         for name in ["out", "share", "film"] {
             let path = dir.join(name);
@@ -176,6 +185,9 @@ impl Vm {
         }
         fs::create_dir(dir.join("out"))?;
         fs::create_dir(dir.join("share"))?;
+        // The real root's mlemd, for its ExecStopPost= (tests/vm/etc/systemd/system/mlem.service.d).
+        fs::create_dir(dir.join("share/mlem"))?;
+        fs::copy(mlem_programs()?.join("mlemd"), dir.join("share/mlem/mlemd"))?;
         let (code, vars) = ovmf()?;
         fs::copy(&vars, dir.join("vars.fd")).with_context(|| format!("copying {}", vars.display()))?;
 
@@ -213,17 +225,19 @@ impl Vm {
         share(&mut qemu, "usr", "/usr", true);
         share(&mut qemu, "share", "share", true);
         share(&mut qemu, "out", "out", false);
-        qemu.arg("-device").arg(format!(
-            "{},{SCREEN}",
-            match self.gpu {
-                Gpu::VirtioVga => "virtio-vga",
-                Gpu::Bochs => "VGA",
-                Gpu::Qxl => "qxl-vga",
-                Gpu::VirtioVgaGl => "virtio-vga-gl",
-            }
-        ));
+        let device = match self.gpu {
+            Gpu::VirtioVga => Some("virtio-vga"),
+            Gpu::Bochs => Some("VGA"),
+            Gpu::Qxl => Some("qxl-vga"),
+            Gpu::VirtioVgaGl => Some("virtio-vga-gl"),
+            Gpu::None => None,
+        };
+        if let Some(device) = device {
+            qemu.arg("-device").arg(format!("{device},{SCREEN}"));
+        }
         let gl = self.gpu == Gpu::VirtioVgaGl;
         qemu.arg("-display").arg(match (self.screen, gl) {
+            _ if self.gpu == Gpu::None => "none",
             (Screen::Window, false) => "gtk",
             (Screen::Window, true) => "gtk,gl=on",
             (Screen::Hidden, false) => "none",
@@ -318,7 +332,7 @@ impl Prepared {
             serial = Some(Lines::read(connect("serial.sock", &mut child)?, started, &self.dir.join("serial.log"))?);
             probe = Some(Lines::read(connect("probe.sock", &mut child)?, started, &self.dir.join("probe.log"))?);
         }
-        Ok(Running { child, qmp: Arc::new(Mutex::new(qmp)), started, serial, probe, _lock: self.lock })
+        Ok(Running { child, dir: self.dir, qmp: Arc::new(Mutex::new(qmp)), started, serial, probe, _lock: self.lock })
     }
 }
 
@@ -385,6 +399,50 @@ pub fn static_programs() -> Result<PathBuf> {
         bail!("building the VM's programs failed ({status})");
     }
     Ok(target_dir().join(STATIC_TARGET).join("release"))
+}
+
+/// Builds `mlemd` and `mlem` for this computer, as a package would, and
+/// returns their folder.
+pub fn mlem_programs() -> Result<PathBuf> {
+    let args = ["build", "--quiet", "--release", "--package", "mlemd", "--package", "mlem-cli"];
+    eprintln!("xtask: cargo {}", args.join(" "));
+    let status = cargo_command(&args).status().context("running cargo")?;
+    if !status.success() {
+        bail!("building mlemd and mlem failed ({status})");
+    }
+    Ok(target_dir().join("release"))
+}
+
+/// The initramfs with this run's bundle after it, as one more cpio archive:
+/// what a package's hook puts in with `mlem bundle`, from the VM's
+/// `/etc`, or with this `vconsole.conf`.
+fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>) -> Result<PathBuf> {
+    let etc = root().join("tests/vm/etc");
+    let settings = dir.join("bundle-root");
+    if settings.exists() {
+        fs::remove_dir_all(&settings)?;
+    }
+    fs::create_dir_all(settings.join("etc"))?;
+    let vconsole = match vconsole {
+        Some(text) => text.to_owned(),
+        None => fs::read_to_string(etc.join("vconsole.conf"))?,
+    };
+    fs::write(settings.join("etc/vconsole.conf"), vconsole)?;
+    fs::copy(etc.join("locale.conf"), settings.join("etc/locale.conf"))?;
+    let out = dir.join("bundle");
+    let mut cmd = Command::new(mlem_programs()?.join("mlem"));
+    cmd.arg("bundle").arg("--root").arg(&settings).arg("--out").arg(&out);
+    crate::run(&mut cmd).context("mlem bundle")?;
+    let bundle = fs::read(out.join("bundle"))?;
+    let cpio = Cpio::new().dir("usr").dir("usr/lib").dir("usr/lib/mlem").file("usr/lib/mlem/bundle", 0o644, &bundle);
+    let mut bytes = fs::read(image).with_context(|| format!("reading {}", image.display()))?;
+    // Each archive starts at a multiple of four bytes.
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    bytes.extend_from_slice(&cpio.finish());
+    // Not initramfs.img: `cargo xtask vm`'s run folder is the shared one.
+    let path = dir.join("initramfs-run.img");
+    fs::write(&path, bytes)?;
+    Ok(path)
 }
 
 /// Builds Catnip in its own checkout, if there is one (docs/development/README.md,

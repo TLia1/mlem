@@ -28,7 +28,9 @@ The worst moment for Mlem to fail is during a prompt, with the screen in graphic
 2. **systemd's console agent is already waiting** with the same question. Both agents watch the same request, and Mlem never switched the other one off.
 3. **`ExecStopPost=/usr/lib/mlem/mlemd restore-console`** runs after any end of `mlemd`. After a crash or a kill by the watchdog, which systemd tells it in `$SERVICE_RESULT`, it puts the VT back in text mode and lets the console show itself. After a clean `quit` it does nothing, because the VT may belong to a display manager by then. In the initramfs the program comes from the initramfs, in the real root from the real root.
 
-From the crash to a readable console prompt should take well under a second; the `kill-core` scenario holds that to 1 s.
+Text mode alone is not enough. When `mlemd` dies, the kernel removes its framebuffer and the screen goes black; `fbcon` puts its own back, and redraws, only when the VT leaves graphics mode while the screen is blanked for it, and `fbcon`'s takeover of the console ends that blank. So `restore-console`, and `mlemd` itself when it lets go, switch to text, to graphics and to text again *(VM)*.
+
+From the crash to a readable console prompt should take well under a second; the `kill-core` scenario holds that to 1 s. In the VM it takes 127 to 145 ms after `kill -9`. After `SIGSTOP`, systemd's watchdog gives up on `mlemd` 10 s after its last ping, and `restore-console` has given the console back 136 ms later *(VM)*.
 
 ## Settling for less, once
 
@@ -37,7 +39,7 @@ Each step down lasts until the end of the boot. A theme that hangs costs 2 s onc
 ## Logging
 
 - `mlemd` and the renderer write to standard error, which systemd sends to the journal. In the initramfs, journald keeps it in `/run`, and the real root's journald takes it over.
-- Every commit to an output, with its framebuffer, its mode and whether it needed a mode-set, is logged, as is every change of DRM master and of the VT's mode. Black frames cannot be explained without that, as Mrrp found.
+- The first commit to each output, with its framebuffer and whether it needed a mode-set, is logged, as is every commit that fails, every change of DRM master and of the VT's mode. Black frames cannot be explained without that, as Mrrp found. The commits after the first are not: one per key would tell the journal how long the passphrase is.
 - Where the bridge frame came from, and why the other sources were not believed, is logged once.
 - `mlem log` puts the last boot together from the journal: the bridge frame, the cards and when each arrived, the prompts and how long each took to answer (never what was typed), the handoff and who called it.
-- `mlem.debug=1` logs every event and action of the state machine.
+- `mlem.debug=1` logs every event and action of the state machine, except the keys, the frames and the flips, for the same reason. A request is logged by its file and `Id`, an answer by its socket, never with what was typed.

@@ -18,6 +18,9 @@ use crate::{root, run};
 
 /// What the VM's passphrase prompt wants (docs/development/README.md).
 pub const PASSPHRASE: &str = "mlem";
+/// A second key slot's, typed with a dead key on a French keyboard by the
+/// scenario `layout`.
+pub const SECOND_PASSPHRASE: &str = "pêche";
 /// The LUKS header's UUID, so that the command line can name the disk.
 pub const LUKS_UUID: &str = "6d6c656d-766d-4000-8000-0000726f6f74";
 /// What the opened disk is called, in `/dev/mapper`.
@@ -66,11 +69,12 @@ fn format(dir: &Path, disk: &Path, kernel: &Kernel) -> Result<()> {
     fs::create_dir_all(share.join("root"))?;
     // Read as a key file, whole: no line break.
     fs::write(share.join("passphrase"), PASSPHRASE)?;
+    fs::write(share.join("second-passphrase"), SECOND_PASSPHRASE)?;
     fs::write(share.join("uuid"), LUKS_UUID)?;
     crate::vm::copy_tree(&root().join("tests/vm/etc"), &share.join("root/etc"))?;
     // The initramfs's units are in the real root too, as a package would put
     // them: a unit that crosses the switch finds its file there again.
-    for entry in fs::read_dir(root().join(UNITS))? {
+    for entry in fs::read_dir(root().join(UNITS))?.chain(fs::read_dir(root().join(PACKAGED_UNITS))?) {
         let path = entry?.path();
         if path.extension().is_some_and(|extension| extension == "service") {
             let name = path.file_name().context("a unit without a name")?;
@@ -101,6 +105,8 @@ fn format(dir: &Path, disk: &Path, kernel: &Kernel) -> Result<()> {
 
 /// The units that `tests/vm/initcpio/install/mlem-vm` puts in the initramfs.
 const UNITS: &str = "tests/vm/initcpio/units";
+/// Mlem's own, as the package installs them.
+pub const PACKAGED_UNITS: &str = "packaging/systemd";
 
 /// Changes when what the setup writes changes: the skeleton, the units, its
 /// program, and the static target's name for that program.
@@ -108,8 +114,9 @@ fn stamp() -> Result<u64> {
     let mut hash = Fnv::default();
     hash.write(STATIC_TARGET.as_bytes());
     hash.write(PASSPHRASE.as_bytes());
+    hash.write(SECOND_PASSPHRASE.as_bytes());
     hash.write(LUKS_UUID.as_bytes());
-    for dir in ["tests/vm/etc", "tests/vm/init", UNITS] {
+    for dir in ["tests/vm/etc", "tests/vm/init", UNITS, PACKAGED_UNITS] {
         hash_tree(&root().join(dir), Path::new(dir), &mut hash)?;
     }
     Ok(hash.0)

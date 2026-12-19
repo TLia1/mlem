@@ -12,6 +12,9 @@ name = "mlem"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
+mlem-core.workspace = true
+xkbcommon.workspace = true
 
 [lints]
 workspace = true

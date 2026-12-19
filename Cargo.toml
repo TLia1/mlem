@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tests/vm/camera", "tests/vm/first-frame", "tests/vm/init", "tests/vm/monitor", "tests/vm/probes", "xtask"]
+members = ["crates/*", "tests/vm/camera", "tests/vm/first-frame", "tests/vm/init", "tests/vm/monitor", "tests/vm/probes", "tests/vm/scenarios", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,15 +11,24 @@ publish = false
 
 # The versions are Mrrp's where Mrrp uses the crate (docs/design/references.md).
 [workspace.dependencies]
+mlem-core = { path = "crates/mlem-core" }
+mlem-sys = { path = "crates/mlem-sys" }
 mlem-vm-camera = { path = "tests/vm/camera" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 drm = "0.15.0"
+drm-ffi = "0.9.1"
+# No threads and no hash map of its own: mlemd draws a few dozen glyphs.
+fontdue = { version = "0.9.5", default-features = false, features = ["std"] }
 i-slint-common = "=1.19.1"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "png"] }
 libc = "0.2.191"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 serde_json = "1.0"
+# Without Wayland's shared memory: the keymap comes from the bundle as text.
+xkbcommon = { version = "0.9.0", default-features = false }
+zeroize = "1.9.2"
 slint = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "renderer-software", "std", "unstable-fontique-012"] }
 slint-interpreter = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "renderer-software", "std"] }
 

@@ -33,6 +33,13 @@ It is shown when a password request is open and the renderer is not ready within
 
 The plain look is to Mlem what the text greeter is to Mrrp: the floor that everything else can fall back to, and the first thing to be written (M1).
 
+What M1 drew, in the VM:
+
+- The disk's name, the kind of answer ("Passphrase"), the field with a dot for each character, the layout inside the field when there are several, and one line below it: "Checking…", "Wrong passphrase, try again", "Caps Lock is on", or how many requests wait. An answer that may be shown is drawn instead of the dots, its end when it is too long.
+- The font is Catnip's subset of Inter Regular, 116 KB in the binary (`crates/mlemd/fonts`). Sizes are in logical pixels, by Catnip's rule above.
+- No colour is grey, and none blends with black into a colour of the kernel console's palette: the default text is `#e2e2ea`, not `#e0e0e0`, whose edges would pass through the console's `#aaaaaa`. So a picture with a pixel of that palette is console text, which is how the VM's camera tells the two apart.
+- It draws nothing before the first request: until then the screen keeps what it shows. The bridge frame comes in M3.
+
 ## Images and fonts
 
 - Slint's CPU renderer scales without smoothing, which looks jagged *(Mrrp)*. Pictures that a theme declares in `[images]` are prepared by Mlem with a good filter, once for each size of output. When `mlem bundle` knows the outputs of earlier boots from the [state](configuration.md#state), it prepares them for those sizes there and then, and nothing is scaled at boot.
@@ -64,3 +71,5 @@ Reading and compiling a theme took Mrrp 21 to 78 ms *(Mrrp, VM)*. At boot this c
 | The renderer's private memory, one 1080p output | under 40,000 kB |
 
 Memory matters less than for Mrrp, since all of Mlem is gone once the boot is over.
+
+With the plain look in the VM (M1), `mlemd` is ready 16 ms after it starts, draws the prompt 18 to 35 ms after the request, a mode-set included, and has 2,992 kB of private memory with the prompt on a 1080p output *(VM)*. Its binary is 769 KB.

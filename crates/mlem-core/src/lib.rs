@@ -4,6 +4,18 @@
 //! (docs/design/architecture.md, "The splash is a state machine").
 //!
 //! It opens no file and makes no system call, so all of it runs in tests.
-//! M1 writes the state machine; for now this is the crate's place.
+//! M1 has the state machine with the plain look's events, the ask files,
+//! the kernel's uevents, the bundle's format and the passphrase's buffer.
 
 #![forbid(unsafe_code)]
+
+pub mod ask;
+pub mod bundle;
+pub mod env_file;
+pub mod plain;
+pub mod secret;
+pub mod splash;
+pub mod sysrq;
+pub mod uevent;
+
+pub use splash::{Action, Edit, Event, Locks, OutputId, PromptView, SecretEdit, Splash, Time, View};

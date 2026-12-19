@@ -1,0 +1,31 @@
+# Mlem's daemon, from early in the initramfs to the display manager, the
+# same in the initramfs and in the real root (docs/development/packaging.md,
+# "The unit").
+[Unit]
+Description=Mlem boot splash
+DefaultDependencies=no
+ConditionKernelCommandLine=!mlem.enable=0
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionKernelCommandLine=!nosplash
+ConditionVirtualization=!container
+# Ready before anybody asks: a console prompt then writes to a VT that shows nothing.
+Before=systemd-ask-password-console.service cryptsetup-pre.target sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
+# Not stopped when the initramfs isolates initrd-switch-root.target.
+IgnoreOnIsolate=yes
+
+[Service]
+Type=notify
+# argv[0] "@mlemd": systemd does not kill it at the switch to the real root.
+ExecStart=@/usr/lib/mlem/mlemd @mlemd
+# After a crash, a kill or the watchdog ($SERVICE_RESULT is not "success"): the
+# console comes back, and its prompt can be read. After a clean quit it does
+# nothing: the VT may belong to the display manager by then.
+ExecStopPost=/usr/lib/mlem/mlemd restore-console
+WatchdogSec=10s
+KillMode=mixed
+SendSIGKILL=no
+
+[Install]
+WantedBy=sysinit.target

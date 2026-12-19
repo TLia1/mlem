@@ -39,7 +39,7 @@ enable = true              # the splash at reboot and power-off
 
 [plain]                    # the plain look's colours, when the theme gives none
 background = "#000000"
-text = "#e0e0e0"
+text = "#e2e2ea"
 ```
 
 ### Parser
