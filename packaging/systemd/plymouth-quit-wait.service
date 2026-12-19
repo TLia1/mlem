@@ -1,0 +1,15 @@
+# Plymouth's name, because getty@.service and others order after it
+# (docs/design/compatibility.md, "Units"): a text login waits until Mlem has
+# given the console back.
+[Unit]
+Description=Wait until the boot splash has ended
+After=rc-local.service mlem.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/mlem wait
+RemainAfterExit=yes
+TimeoutSec=infinity
+
+[Install]
+WantedBy=multi-user.target

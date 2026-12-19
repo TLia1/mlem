@@ -1,13 +1,16 @@
 //! The plain look (docs/design/rendering.md, "The plain look"): what
 //! `mlemd` draws by itself, with an embedded font and no renderer. M1 has
-//! the prompt; the bridge frame and the progress line come with M3.
+//! the prompt, M2 Plymouth's messages and the colours of `[plain]`; the
+//! bridge frame and the progress line come with M3.
 //!
-//! On black: the disk's name, a field with a dot for each character, and
-//! a line under it for a wrong passphrase, Caps Lock, or the check.
+//! On black, or `[plain]`'s background: the disk's name, a field with a dot
+//! for each character, and a line under it for a wrong passphrase, Caps
+//! Lock, or the check. Plymouth's messages at the bottom.
 
 use fontdue::{Font, FontSettings};
 use mlem_core::ask::Kind;
-use mlem_core::plain::{BACKGROUND, DIM, ERROR, Rgb, TEXT, WARNING, mix};
+use mlem_core::config::{self, Feedback};
+use mlem_core::plain::{DIM, ERROR, Rgb, WARNING, mix};
 use mlem_core::{PromptView, View};
 use mlem_sys::kms::Canvas;
 
@@ -26,6 +29,10 @@ const GAP: f32 = 18.0;
 
 pub struct Plain {
     font: Font,
+    background: Rgb,
+    text: Rgb,
+    /// A dot for each character typed.
+    dots: bool,
 }
 
 impl std::fmt::Debug for Plain {
@@ -42,8 +49,18 @@ impl Default for Plain {
 
 impl Plain {
     pub fn new() -> Self {
+        Self::with(&config::Config::default())
+    }
+
+    /// With the colours of `[plain]` and `unlock.feedback`.
+    pub fn with(config: &config::Config) -> Self {
         let settings = FontSettings { scale: 40.0, ..FontSettings::default() };
-        Self { font: Font::from_bytes(FONT, settings).expect("the embedded font is a font") }
+        Self {
+            font: Font::from_bytes(FONT, settings).expect("the embedded font is a font"),
+            background: config.plain.background,
+            text: config.plain.text,
+            dots: config.unlock.feedback == Feedback::Dots,
+        }
     }
 
     /// Draws `view`. `echoed` is what was typed, for a question whose
@@ -51,9 +68,21 @@ impl Plain {
     pub fn paint(&self, canvas: Canvas<'_>, view: &View, echoed: Option<&str>) {
         let mut frame =
             Frame { pixels: canvas.pixels, width: canvas.width, height: canvas.height, pitch: canvas.pitch };
-        frame.fill(BACKGROUND);
+        frame.fill(self.background);
         if let Some(prompt) = &view.prompt {
             self.prompt(&mut frame, prompt, echoed);
+        }
+        self.messages(&mut frame, &view.messages);
+    }
+
+    /// The newest at the bottom, the older ones above it.
+    fn messages(&self, frame: &mut Frame<'_>, messages: &[String]) {
+        let scale = scale(frame.height);
+        let size = BODY * scale;
+        let mut y = frame.height as f32 - 2.0 * GAP * scale - self.descent(size);
+        for message in messages.iter().rev() {
+            self.text_centred(frame, message, size, y, frame.width as f32, self.text);
+            y -= self.line_height(size) * 1.3;
         }
     }
 
@@ -84,7 +113,7 @@ impl Plain {
         let field_x = ((width - field_width) / 2.0).round();
         let field_y = ((height - field_height) / 2.0).round();
         let title_y = field_y - GAP * scale - self.line_height(body_size) - self.descent(title_size);
-        self.text_centred(frame, &title, title_size, title_y, width, TEXT);
+        self.text_centred(frame, &title, title_size, title_y, width, self.text);
         let label = label(prompt);
         if !label.is_empty() {
             let label_y = field_y - GAP * scale * 0.5 - self.descent(body_size);
@@ -110,15 +139,17 @@ impl Plain {
                     chars.next();
                     shown = chars.as_str();
                 }
-                self.text(frame, shown, body_size, inner_x, self.baseline_centred(body_size, middle), TEXT);
+                self.text(frame, shown, body_size, inner_x, self.baseline_centred(body_size, middle), self.text);
             }
-            None => {
+            None if self.dots => {
                 let room = ((right - inner_x) / (DOT_STEP * scale)).floor().max(0.0) as u32;
                 for index in 0..prompt.length.min(room) {
                     let x = inner_x + DOT * scale + index as f32 * DOT_STEP * scale;
-                    frame.dot(x, middle, DOT * scale, TEXT);
+                    frame.dot(x, middle, DOT * scale, self.text);
                 }
             }
+            // `unlock.feedback = "none"`: nothing shows how much was typed.
+            None => {}
         }
 
         let mut y = field_y + field_height + GAP * scale + self.ascent(body_size);
@@ -294,7 +325,7 @@ impl Frame<'_> {
 
 #[cfg(test)]
 mod tests {
-    use mlem_core::plain::CONSOLE;
+    use mlem_core::plain::{BACKGROUND, CONSOLE, TEXT};
 
     use super::*;
 
@@ -313,14 +344,19 @@ mod tests {
                 not_after: None,
                 waiting: 1,
             }),
+            messages: Vec::new(),
         }
     }
 
     fn paint(width: u32, height: u32, view: &View) -> Vec<u8> {
+        paint_with(&Plain::new(), width, height, view)
+    }
+
+    fn paint_with(plain: &Plain, width: u32, height: u32, view: &View) -> Vec<u8> {
         let pitch = width as usize * 4 + 64;
         let mut pixels = vec![0x5a; pitch * height as usize];
         let canvas = Canvas { pixels: &mut pixels, width, height, pitch };
-        Plain::new().paint(canvas, view, None);
+        plain.paint(canvas, view, None);
         pixels
     }
 
@@ -352,6 +388,36 @@ mod tests {
         assert_eq!(four - three, three - count(&paint(width, height, &view(2))), "dots of one size");
         // Black with no prompt.
         assert!(pixels(&paint(width, height, &View::default()), width, pitch).all(|colour| colour == BACKGROUND));
+    }
+
+    #[test]
+    fn the_settings_colours_and_no_dots() {
+        let (width, height) = (1024, 768);
+        let pitch = width as usize * 4 + 64;
+        let mut config = config::Config::default();
+        config.plain.background = Rgb(10, 20, 30);
+        config.plain.text = Rgb(200, 100, 50);
+        config.unlock.feedback = Feedback::None;
+        let plain = Plain::with(&config);
+        let count = |frame: &[u8]| pixels(frame, width, pitch).filter(|colour| *colour == Rgb(200, 100, 50)).count();
+        let none = paint_with(&plain, width, height, &view(0));
+        assert!(pixels(&none, width, pitch).any(|colour| colour == Rgb(10, 20, 30)));
+        assert_eq!(count(&none), count(&paint_with(&plain, width, height, &view(5))), "no dots");
+    }
+
+    #[test]
+    fn messages_at_the_bottom() {
+        let (width, height) = (1024, 768);
+        let pitch = width as usize * 4 + 64;
+        let view = View { prompt: None, messages: vec!["Touch the token".to_owned()] };
+        let frame = paint(width, height, &view);
+        let rows_with_text: Vec<usize> = frame
+            .chunks(pitch)
+            .enumerate()
+            .filter(|(_, row)| row[..width as usize * 4].chunks(4).any(|p| Rgb(p[2], p[1], p[0]) == TEXT))
+            .map(|(y, _)| y)
+            .collect();
+        assert!(!rows_with_text.is_empty() && rows_with_text.iter().all(|y| *y > height as usize * 3 / 4));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The system calls of `mlemd` and the renderer: KMS, evdev, uevents, VTs,
+//! The system calls of `mlemd` and the renderer: KMS, evdev, uevents, VTs, Plymouth's socket,
 //! `efivarfs`, memory files, signals and `mlock`.
 //!
 //! The one crate with `unsafe` code. Each block carries a `// SAFETY:`
@@ -21,6 +21,7 @@ pub mod notify;
 pub mod poller;
 pub mod process;
 pub mod signals;
+pub mod socket;
 pub mod uevent;
 pub mod vt;
 

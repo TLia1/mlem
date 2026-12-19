@@ -1,0 +1,48 @@
+#!/bin/bash
+# /usr/lib/initcpio/install/mlem: Mlem in a mkinitcpio initramfs
+# (docs/development/packaging.md, "The mkinitcpio hook").
+#
+# Thin on purpose: `mlem bundle` decides what Mlem needs from the system.
+# And it never fails the image (docs/design/compatibility.md, "Initramfs
+# generators"): an initramfs that is not written after a kernel update is a
+# machine that does not boot. What goes wrong is said, loudly, and left out.
+
+build() {
+    # Where the package puts them. The test VM's copy of this hook says
+    # where its own are (xtask/src/initramfs.rs).
+    local mlem=/usr/bin/mlem lib=/usr/lib/mlem units=/usr/lib/systemd/system
+    local bundle
+
+    # The systemd hook comes first, and puts systemd in.
+    if [[ ! -e "$BUILDROOT/usr/lib/systemd/systemd" ]]; then
+        error "mlem: put the 'systemd' hook before 'mlem' in HOOKS: Mlem is left out of this image"
+        return 0
+    fi
+
+    add_binary "$lib/mlemd" /usr/lib/mlem/mlemd
+    # mlemd is Plymouth's command when it is called by that name:
+    # emergency.service runs `plymouth --wait quit` here.
+    add_symlink /usr/bin/plymouth /usr/lib/mlem/mlemd
+    add_file "$units/mlem.service" /usr/lib/systemd/system/mlem.service 644
+    add_symlink /usr/lib/systemd/system/sysinit.target.wants/mlem.service ../mlem.service
+
+    # Never fails: a wrong setting has its default, and is said.
+    if bundle=$(mktemp -d) && "$mlem" bundle --out "$bundle"; then
+        add_file "$bundle/bundle" /usr/lib/mlem/bundle 644
+    else
+        warning "mlem: there is no bundle: Mlem starts with its defaults and a US keyboard"
+    fi
+    [[ -n "$bundle" ]] && rm -rf -- "$bundle"
+    return 0
+}
+
+help() {
+    cat <<HELPEOF
+Mlem, the boot splash: draws from the initramfs and asks for the passphrases
+of encrypted disks. Put it after 'systemd' in HOOKS, in the place of
+'plymouth'. Settings are read from /etc/mlem when the image is built: after a
+change, run 'mlem check', then rebuild the image.
+HELPEOF
+}
+
+# vim: set ft=sh ts=4 sw=4 et:

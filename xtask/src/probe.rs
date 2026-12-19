@@ -192,6 +192,7 @@ fn try_boot(boot: &Boot, dir: &Path) -> Result<Seen> {
     ];
     arguments.extend(boot.arguments.iter().cloned());
     let vm = Vm {
+        splash: vm::Splash::Mlem,
         screen: Screen::Hidden,
         terminal: false,
         catnip: boot.catnip,

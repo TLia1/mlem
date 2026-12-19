@@ -113,7 +113,7 @@ fn lets_the_checking_prompt_go_when_the_asker_ends() {
     splash.on(Event::Flipped(OutputId(1)), at(117));
     assert_eq!(splash.on(Event::Exited { pid: 2 }, at(300)), [], "somebody else");
     let actions = splash.on(Event::Exited { pid: 1 }, at(400));
-    assert_eq!(draws(&actions), [&View { prompt: None }]);
+    assert_eq!(draws(&actions), [&View::default()]);
     assert_eq!(splash.next_deadline(), None);
 }
 
@@ -132,7 +132,7 @@ fn lets_the_checking_prompt_go_after_a_while() {
     splash.on(Event::Flipped(OutputId(1)), at(101));
     splash.on(Event::Flipped(OutputId(1)), at(117));
     let actions = splash.on(Event::Tick, at(100) + CHECKING);
-    assert_eq!(draws(&actions), [&View { prompt: None }]);
+    assert_eq!(draws(&actions), [&View::default()]);
     assert_eq!(splash.next_deadline(), None);
 }
 
@@ -253,6 +253,22 @@ fn any_event() -> impl Strategy<Value = Event> {
             Event::Asked(request)
         },
     );
+    let connection = 0u32..3;
+    let plymouth = prop_oneof![
+        Just(plymouth::Request::Ping),
+        Just(plymouth::Request::Update("sysroot.mount".into())),
+        Just(plymouth::Request::HasActiveVt),
+        Just(plymouth::Request::Deactivate),
+        Just(plymouth::Request::Reactivate),
+        Just(plymouth::Request::HideSplash),
+        Just(plymouth::Request::ShowSplash),
+        Just(plymouth::Request::Password("Disk".into())),
+        Just(plymouth::Request::Question("Why?".into())),
+        Just(plymouth::Request::CachedPassword),
+        Just(plymouth::Request::ShowMessage("Touch the token".into())),
+        Just(plymouth::Request::HideMessage("Touch the token".into())),
+        Just(plymouth::Request::Reload),
+    ];
     let edit = prop_oneof![
         8 => Just(Edit::Insert),
         2 => Just(Edit::Erase),
@@ -279,6 +295,8 @@ fn any_event() -> impl Strategy<Value = Event> {
         1 => (1u32..3).prop_map(|pid| Event::Exited { pid }),
         1 => Just(Event::CtrlAltDelete),
         1 => Just(Event::Tick),
+        4 => (connection.clone(), plymouth).prop_map(|(connection, request)| Event::Plymouth { connection, request }),
+        1 => connection.prop_map(|connection| Event::PlymouthClosed { connection }),
     ]
 }
 
@@ -286,10 +304,14 @@ fn any_event() -> impl Strategy<Value = Event> {
 /// `SIGTERM` at the end.
 fn any_run() -> impl Strategy<Value = Vec<(u64, Event)>> {
     let step = (prop_oneof![3 => 0u64..50, 1 => 0u64..4000], any_event());
-    (proptest::collection::vec(step, 0..80), any::<bool>()).prop_map(|(mut steps, terminate)| {
-        if terminate {
-            steps.push((0, Event::Terminate));
-        }
+    let end = prop_oneof![
+        Just(None),
+        Just(Some(Event::Terminate)),
+        any::<bool>()
+            .prop_map(|retain| Some(Event::Plymouth { connection: 9, request: plymouth::Request::Quit { retain } })),
+    ];
+    (proptest::collection::vec(step, 0..80), end).prop_map(|(mut steps, end)| {
+        steps.extend(end.map(|end| (0, end)));
         steps
     })
 }
@@ -300,6 +322,8 @@ struct Model {
     held: bool,
     /// Another VT is in front.
     away: bool,
+    /// Let go with the buffers kept: `deactivate` or `hide-splash`.
+    kept: bool,
     typed: u32,
     flipping: BTreeSet<OutputId>,
     outputs: BTreeSet<OutputId>,
@@ -329,18 +353,49 @@ proptest! {
                 }
                 Event::Flipped(id) => { model.flipping.remove(id); }
                 Event::Asked(_) => model.asked = true,
+                Event::Plymouth { request: plymouth::Request::Password(_) | plymouth::Request::Question(_) | plymouth::Request::ShowMessage(_), .. } => {
+                    model.asked = true;
+                }
                 _ => {}
             }
+            let (could_prompt, gone) = (model.held || model.away, model.exited);
             let actions = splash.on(event.clone(), now);
             prop_assert!(!model.exited || actions.is_empty(), "acted after exiting: {actions:?}");
             let view = splash.view();
             let mut answered = false;
+            let mut replies = Vec::new();
             for action in &actions {
                 match action {
                     Action::Ready => model.ready += 1,
                     Action::Hold => {
                         prop_assert!(!model.held && !model.away, "held twice");
                         model.held = true;
+                        if model.kept {
+                            // Shown again after `reactivate` or `show-splash`: somebody else drew.
+                            model.kept = false;
+                            model.taken_back = true;
+                            model.flipping.clear();
+                        }
+                    }
+                    Action::Deactivate { .. } => {
+                        prop_assert!(model.held || model.away, "deactivated what it did not hold");
+                        prop_assert_eq!(model.typed, 0, "let go of the keyboard before wiping");
+                        model.held = false;
+                        model.away = false;
+                        model.kept = true;
+                    }
+                    Action::Close => {
+                        prop_assert!(model.kept, "closed what it had not kept");
+                        model.kept = false;
+                    }
+                    Action::Reply { connection, reply } => {
+                        if *reply == Reply::Typed {
+                            prop_assert!(model.held);
+                            prop_assert!(model.typed > 0 || view.prompt.as_ref().is_some_and(|prompt| prompt.echo && prompt.checking),
+                                "sent an empty passphrase");
+                            answered = true;
+                        }
+                        replies.push((*connection, *reply));
                     }
                     Action::LetGo { .. } => {
                         prop_assert!(model.held || model.away, "let go of what it did not hold");
@@ -392,11 +447,26 @@ proptest! {
                     }
                 }
             }
+            // Every request of Plymouth's is answered at once, but a prompt
+            // that can be shown, which is answered when it is.
+            if let Event::Plymouth { connection, request } = &event && !gone {
+                let prompt = matches!(request, plymouth::Request::Password(_) | plymouth::Request::Question(_));
+                let own: Vec<Reply> = replies.iter().filter(|(to, _)| to == connection).map(|(_, reply)| *reply).collect();
+                // A prompt of the same connection's that can no longer be
+                // shown gets NO ANSWER after.
+                if prompt && could_prompt {
+                    prop_assert!(own.is_empty() || own == [Reply::NoAnswer], "answered a prompt before anything was typed: {:?}", own);
+                } else if prompt {
+                    prop_assert_eq!(own, [Reply::NoAnswer]);
+                } else {
+                    prop_assert!(!own.is_empty() && own[1..].iter().all(|reply| *reply == Reply::NoAnswer), "{:?} got {:?}", request, own);
+                }
+            }
             prop_assert!(!answered || model.typed == 0, "kept the passphrase after answering");
             prop_assert_eq!(model.typed, splash.typed());
             prop_assert!(model.ready <= 1);
             if model.exited {
-                prop_assert!(!model.held && !model.away);
+                prop_assert!(!model.held && !model.away && !model.kept);
                 prop_assert_eq!(splash.next_deadline(), None);
                 continue;
             }
@@ -420,7 +490,7 @@ proptest! {
                     }
                     match model.drawn.get(output) {
                         Some(drawn) => prop_assert_eq!(drawn, &view, "left an old frame on screen"),
-                        None => prop_assert!(view.prompt.is_none(), "left a prompt undrawn"),
+                        None => prop_assert!(view.is_empty(), "left a prompt undrawn"),
                     }
                 }
             }

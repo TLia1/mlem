@@ -1,0 +1,364 @@
+# What systemd, the plymouth command and Plymouth's daemon sent each other
+# during one boot of the test VM, with systemd 262.2-1 and plymouth 26.134.222-3, made by
+# `cargo xtask record` (xtask/src/record.rs). See tests/recordings/README.md.
+#
+# Each connection says who made it, then what each side sent, in the order
+# it was sent: `>` the client, `<` Plymouth, with the time in ms since the
+# recorder started, and the bytes as in Rust: \x02, \0, and text as it is.
+
+connection 1 from PID 140, uid 0: plymouth show-splash
+> 10 "$\0"
+< 53 "\x06"
+
+connection 2 from PID 1, uid 0: /init splash
+> 55 "U\x02\x19mlem-vm-recorder.service\0"
+< 56 "\x06"
+
+connection 3 from PID 1, uid 0: /init splash
+> 58 "U\x02&systemd-ask-password-plymouth.service\0"
+< 58 "\x06"
+
+connection 4 from PID 145, uid 0: /usr/bin/systemd-tty-ask-password-agent --watch --plymouth
+> 69 "c\0"
+< 69 "\x05"
+> 69 "*\x02'Please enter passphrase for disk root:\0"
+< 2150 "\x02\x04\0\0\0mlem"
+
+connection 5 from PID 1, uid 0: /init splash
+> 888 "U\x02\x11sysusr-usr.mount\0"
+< 888 "\x06"
+
+connection 6 from PID 1, uid 0: /init splash
+> 2331 "U\x02 systemd-cryptsetup@root.service\0"
+< 2331 "\x06"
+
+connection 7 from PID 1, uid 0: /init splash
+> 2355 "U\x02\x0esysroot.mount\0"
+< 2355 "\x06"
+
+connection 8 from PID 1, uid 0: /init splash
+> 2378 "U\x02\x12sysroot-usr.mount\0"
+< 2378 "\x06"
+
+connection 9 from PID 180, uid 0: /usr/bin/plymouth update-root-fs --new-root-dir=/sysroot
+> 2422 "R\x02\x09/sysroot\0"
+< 2427 "\x06"
+
+connection 10 from PID 1, uid 0: /init splash
+> 2430 "U\x02\x1dplymouth-switch-root.service\0"
+< 2430 "\x06"
+
+connection 11 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2828 "U\x02\nusr.mount\0"
+< 2828 "\x06"
+
+connection 12 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2947 "U\x02\x14dev-hugepages.mount\0"
+< 2951 "\x06"
+
+connection 13 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2948 "U\x02\x11dev-mqueue.mount\0"
+< 2951 "\x06"
+
+connection 14 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2948 "U\x02\x17sys-kernel-debug.mount\0"
+< 2951 "\x06"
+
+connection 15 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2948 "U\x02\x19sys-kernel-tracing.mount\0"
+< 2951 "\x06"
+
+connection 16 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2948 "U\x02\ntmp.mount\0"
+< 2951 "\x06"
+
+connection 17 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2948 "U\x02\x1akmod-static-nodes.service\0"
+< 2951 "\x06"
+
+connection 18 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2949 "U\x02\x18sys-kernel-config.mount\0"
+< 2951 "\x06"
+
+connection 19 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2949 "U\x02\x1esys-fs-fuse-connections.mount\0"
+< 2954 "\x06"
+
+connection 20 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2960 "U\x02\x1bsystemd-remount-fs.service\0"
+< 2961 "\x06"
+
+connection 21 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2964 "U\x02\x17systemd-sysctl.service\0"
+< 2966 "\x06"
+
+connection 22 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2970 "U\x02&systemd-udev-load-credentials.service\0"
+< 2970 "\x06"
+
+connection 23 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 2971 "U\x02\x19systemd-journald.service\0"
+< 2971 "\x06"
+
+connection 24 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3018 "U\x02)systemd-tmpfiles-setup-dev-early.service\0"
+< 3020 "\x06"
+
+connection 25 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3017 "U\x02\x1csystemd-random-seed.service\0"
+< 3020 "\x06"
+
+connection 26 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3039 "U\x02\x1esystemd-journal-flush.service\0"
+< 3040 "\x06"
+
+connection 27 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3052 "U\x02\x1fsystemd-vconsole-setup.service\0"
+< 3052 "\x06"
+
+connection 28 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3065 "U\x02\x1dsystemd-udev-trigger.service\0"
+< 3065 "\x06"
+
+connection 29 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3087 "U\x02\x19systemd-sysusers.service\0"
+< 3087 "\x06"
+
+connection 30 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3127 "U\x02#systemd-tmpfiles-setup-dev.service\0"
+< 3127 "\x06"
+
+connection 31 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3189 "U\x02\x16systemd-udevd.service\0"
+< 3190 "\x06"
+
+connection 32 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3477 "U\x02\x1fsystemd-vconsole-setup.service\0"
+< 3477 "\x06"
+
+connection 33 from PID 354, uid 0: /usr/bin/plymouth update-root-fs --read-write
+> 3884 "S\0"
+< 3884 "\x06"
+
+connection 34 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3875 "U\x02\nout.mount\0"
+< 3876 "\x06"
+
+connection 35 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3876 "U\x02\x0cshare.mount\0"
+< 3876 "\x06"
+
+connection 36 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3882 "U\x02!systemd-boot-random-seed.service\0"
+< 3882 "\x06"
+
+connection 37 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3885 "U\x02\x1cplymouth-read-write.service\0"
+< 3885 "\x06"
+
+connection 38 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3922 "U\x02\x1fsystemd-tmpfiles-setup.service\0"
+< 3923 "\x06"
+
+connection 39 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3949 "U\x02\x1csystemd-update-utmp.service\0"
+< 3949 "\x06"
+
+connection 40 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 3971 "U\x02'systemd-journal-catalog-update.service\0"
+< 3971 "\x06"
+
+connection 41 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 4700 "U\x02\x11ldconfig.service\0"
+< 4700 "\x06"
+
+connection 42 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 4720 "U\x02\x1csystemd-update-done.service\0"
+< 4720 "\x06"
+
+connection 43 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 4770 "U\x02\x14dbus-broker.service\0"
+< 4771 "\x06"
+
+connection 44 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 4798 "U\x02\x1esystemd-user-sessions.service\0"
+< 4799 "\x06"
+
+connection 45 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 4823 "U\x02\x17systemd-logind.service\0"
+< 4824 "\x06"
+
+connection 46 from PID 506, uid 0: plymouth --ping
+> 9716 "P\0"
+< 9716 "\x06"
+
+connection 47 from PID 510, uid 0: plymouth --has-active-vt
+> 9717 "V\0"
+< 9717 "\x06"
+
+connection 48 from PID 514, uid 0: plymouth --sysinit
+> 9719 "S\0"
+< 9719 "\x06"
+
+connection 49 from PID 518, uid 0: plymouth update --status=recorded
+> 9731 "U\x02\x09recorded\0"
+< 9731 "\x06"
+
+connection 50 from PID 522, uid 0: plymouth display-message --text=A message from the recorder
+> 9745 "M\x02\x1cA message from the recorder\0"
+< 9746 "\x06"
+
+connection 51 from PID 528, uid 0: plymouth message --text=Another one
+> 9758 "M\x02\x0cAnother one\0"
+< 9758 "\x06"
+
+connection 52 from PID 532, uid 0: plymouth hide-message --text=A message from the recorder
+> 9772 "m\x02\x1cA message from the recorder\0"
+< 9772 "\x06"
+
+connection 53 from PID 536, uid 0: plymouth pause-progress
+> 9784 "A\0"
+< 9784 "\x06"
+
+connection 54 from PID 540, uid 0: plymouth unpause-progress
+> 9796 "a\0"
+< 9796 "\x06"
+
+connection 55 from PID 544, uid 0: plymouth system-update --progress=42
+> 9808 "u\x02\x0342\0"
+< 9808 "\x06"
+
+connection 56 from PID 548, uid 0: plymouth change-mode --updates
+> 9820 "C\x02\x08updates\0"
+< 9820 "\x06"
+
+connection 57 from PID 552, uid 0: plymouth change-mode --system-upgrade
+> 9896 "C\x02\x0fsystem-upgrade\0"
+< 9897 "\x06"
+
+connection 58 from PID 558, uid 0: plymouth change-mode --shutdown
+> 9972 "C\x02\x09shutdown\0"
+< 9984 "\x06"
+
+connection 59 from PID 564, uid 0: plymouth change-mode --reboot
+> 10057 "C\x02\x07reboot\0"
+< 10101 "\x06"
+
+connection 60 from PID 568, uid 0: plymouth change-mode --boot-up
+> 10140 "C\x02\x08boot-up\0"
+< 10140 "\x06"
+
+connection 61 from PID 572, uid 0: plymouth reload
+> 10215 "l\0"
+< 10307 "\x06"
+
+connection 62 from PID 578, uid 0: plymouth ask-question --prompt=A question from the recorder
+> 10319 "A\0"
+< 10319 "\x06"
+> 10319 "W\x02\x1dA question from the recorder\0"
+< 11399 "\x02\x04\0\0\0mlem"
+> 11399 "a\0"
+< 11400 "\x06"
+
+connection 63 from PID 604, uid 0: plymouth ask-for-password --prompt=A password for the recorder
+> 11413 "A\0"
+< 11413 "\x06"
+> 11413 "*\x02\x1cA password for the recorder\0"
+< 12494 "\x02\x04\0\0\0mlem"
+> 12494 "a\0"
+< 12495 "\x06"
+
+connection 64 from PID 628, uid 0: plymouth ask-for-password --prompt=Two tries --command=/usr/bin/false --number-of-tries=2
+> 12508 "A\0"
+< 12508 "\x06"
+> 12508 "c\0"
+< 12508 "\x09"
+< 12508 "\n\0\0\0"
+< 12508 "mlem\0mlem\0"
+> 12510 "*\x02\nTwo tries\0"
+< 13590 "\x02"
+< 13590 "\x04\0\0\0"
+< 13590 "mlem"
+> 13592 "*\x02\nTwo tries\0"
+< 14673 "\x02"
+< 14673 "\x04\0\0\0"
+< 14673 "mlem"
+> 14675 "a\0"
+< 14675 "\x06"
+
+connection 65 from PID 680, uid 0: plymouth hide-splash
+> 14691 "H\0"
+< 14783 "\x06"
+
+connection 66 from PID 686, uid 0: plymouth deactivate
+> 14796 "D\0"
+< 14799 "\x06"
+
+connection 67 from PID 692, uid 0: plymouth reactivate
+> 14811 "r\0"
+< 14812 "\x06"
+
+connection 68 from PID 696, uid 0: plymouth deactivate
+> 14824 "D\0"
+< 14824 "\x06"
+
+connection 69 from PID 700, uid 0: plymouth quit --retain-splash
+> 14836 "Q\x02\x02\x01\0"
+
+connection 70 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+> 14842 "U\x02+systemd-coredump@0-4123-703_4635-0.service\0"
+
+connection 71 from PID 714, uid 0: /usr/bin/plymouth --wait
+# plymouthd had quit: nobody answered
+
+connection 72 from PID 715, uid 0: /usr/bin/plymouth quit
+# plymouthd had quit: nobody answered
+> 14929 "Q\x02\x01\0"
+
+connection 73 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+# plymouthd had quit: nobody answered
+> 15223 "U\x02\x1bplymouth-quit-wait.service\0"
+
+connection 74 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+# plymouthd had quit: nobody answered
+> 15225 "U\x02\x1bserial-getty@ttyS0.service\0"
+
+connection 75 from PID 1, uid 0: /usr/lib/systemd/systemd --switched-root --system --deserialize=63 splash
+# plymouthd had quit: nobody answered
+> 15231 "U\x02\x16plymouth-quit.service\0"
+
+connection 76 from PID 720, uid 0: /usr/bin/agetty --noreset --noclear --keep-baud 115200,57600,38400,9600 - vt220
+# plymouthd had quit: nobody answered
+> 16256 "P\0"
+
+connection 77 from PID 720, uid 0: /usr/bin/agetty --noreset --noclear --keep-baud 115200,57600,38400,9600 - vt220
+# plymouthd had quit: nobody answered
+> 16558 "Q\0"
+
+# What each run of the plymouth command printed, and its exit status, in order.
+ran "" 0 "Splash control client\nUSAGE: plymouth [OPTION...] [COMMAND [OPTION...]...]\n\nOptions:\n  --help                         This help message\n  --debug                        Enable verbose debug logging\n  --get-splash-plugin-path       Get directory where splash plugins are installed\n  --newroot=<string>             Tell boot daemon that new root filesystem is mounted\n  --quit                         Tell boot daemon to quit\n  --ping                         Check if boot daemon is running\n  --has-active-vt                Check if boot daemon has an active vt\n  --sysinit                      Tell boot daemon root filesystem is mounted read-write\n  --show-splash                  Show splash screen\n  --hide-splash                  Hide splash screen\n  --ask-for-password             Ask user for password\n  --ignore-keystroke=<string>    Remove sensitivity to a keystroke\n  --update=<string>              Tell boot daemon an update about boot progress\n  --details                      Tell boot daemon there were errors during boot\n  --wait                         Wait for boot daemon to quit\n\nAvailable commands:\n  change-mode        Change the operation mode\n  system-update      Tell the daemon about updates progress\n  update             Tell daemon about boot status changes\n  update-root-fs     Tell daemon about root filesystem changes\n  show-splash        Tell daemon to show splash screen\n  hide-splash        Tell daemon to hide splash screen\n  ask-for-password   Ask user for password\n  ask-question       Ask user a question\n  display-message    Display a message\n  hide-message       Hide a message\n  watch-keystroke    Become sensitive to a keystroke\n  ignore-keystroke   Remove sensitivity to a keystroke\n  pause-progress     Pause boot progress bar\n  unpause-progress   Unpause boot progress bar\n  report-error       Tell boot daemon there were errors during boot\n  deactivate         Tell boot daemon to deactivate\n  reactivate         Tell boot daemon to reactivate\n  quit               Tell boot daemon to quit\n  reload             Tell the daemon to reload the theme\n\nOptions for change-mode command:\n  --boot-up             Starting the system up\n  --shutdown            Shutting the system down\n  --reboot              Rebooting the system\n  --updates             Applying updates\n  --system-upgrade      Upgrading the OS to a new version\n  --firmware-upgrade    Upgrading firmware to a new version\n  --system-reset        Resetting the OS and erasing all user data\n\nOptions for system-update command:\n  --progress=<integer>    The percentage progress of the updates\n\nOptions for update command:\n  --status=<string>    Tell daemon the current boot status\n\nOptions for update-root-fs command:\n  --new-root-dir=<string>    Root filesystem is about to change\n  --read-write               Root filesystem is no longer read-only\n\nOptions for ask-for-password command:\n  --command=<string>             Command to send password to via standard input\n  --prompt=<string>              Message to display when asking for password\n  --number-of-tries=<integer>    Number of times to ask before giving up (requires --command)\n  --dont-pause-progress          Don't pause boot progress bar while asking\n\nOptions for ask-question command:\n  --command=<string>       Command to send the answer to via standard input\n  --prompt=<string>        Message to display when asking the question\n  --dont-pause-progress    Don't pause boot progress bar while asking\n\nOptions for display-message command:\n  --text=<string>    The message text\n\nOptions for hide-message command:\n  --text=<string>    The message text\n\nOptions for watch-keystroke command:\n  --command=<string>    Command to send keystroke to via standard input\n  --keys=<string>       Keys to become sensitive to\n\nOptions for ignore-keystroke command:\n  --keys=<string>    Keys to remove sensitivity to\n\nOptions for quit command:\n  --retain-splash    Don't explicitly hide boot splash on exit\n"
+ran "--ping" 0 ""
+ran "--has-active-vt" 0 ""
+ran "--sysinit" 0 ""
+ran "update --status=recorded" 0 ""
+ran "display-message --text=A message from the recorder" 0 ""
+ran "message --text=Another one" 0 ""
+ran "hide-message --text=A message from the recorder" 0 ""
+ran "pause-progress" 0 ""
+ran "unpause-progress" 0 ""
+ran "system-update --progress=42" 0 ""
+ran "change-mode --updates" 0 ""
+ran "change-mode --system-upgrade" 0 ""
+ran "change-mode --shutdown" 0 ""
+ran "change-mode --reboot" 0 ""
+ran "change-mode --boot-up" 0 ""
+ran "reload" 0 ""
+ran "ask-question --prompt=A question from the recorder" 0 "mlem"
+ran "ask-for-password --prompt=A password for the recorder" 0 "mlem"
+ran "ask-for-password --prompt=Two tries --command=/usr/bin/false --number-of-tries=2" 1 ""
+ran "frobnicate" 1 "Splash control client\nUSAGE: plymouth [OPTION...] [COMMAND [OPTION...]...]\n\nOptions:\n  --help                         This help message\n  --debug                        Enable verbose debug logging\n  --get-splash-plugin-path       Get directory where splash plugins are installed\n  --newroot=<string>             Tell boot daemon that new root filesystem is mounted\n  --quit                         Tell boot daemon to quit\n  --ping                         Check if boot daemon is running\n  --has-active-vt                Check if boot daemon has an active vt\n  --sysinit                      Tell boot daemon root filesystem is mounted read-write\n  --show-splash                  Show splash screen\n  --hide-splash                  Hide splash screen\n  --ask-for-password             Ask user for password\n  --ignore-keystroke=<string>    Remove sensitivity to a keystroke\n  --update=<string>              Tell boot daemon an update about boot progress\n  --details                      Tell boot daemon there were errors during boot\n  --wait                         Wait for boot daemon to quit\n\nAvailable commands:\n  change-mode        Change the operation mode\n  system-update      Tell the daemon about updates progress\n  update             Tell daemon about boot status changes\n  update-root-fs     Tell daemon about root filesystem changes\n  show-splash        Tell daemon to show splash screen\n  hide-splash        Tell daemon to hide splash screen\n  ask-for-password   Ask user for password\n  ask-question       Ask user a question\n  display-message    Display a message\n  hide-message       Hide a message\n  watch-keystroke    Become sensitive to a keystroke\n  ignore-keystroke   Remove sensitivity to a keystroke\n  pause-progress     Pause boot progress bar\n  unpause-progress   Unpause boot progress bar\n  report-error       Tell boot daemon there were errors during boot\n  deactivate         Tell boot daemon to deactivate\n  reactivate         Tell boot daemon to reactivate\n  quit               Tell boot daemon to quit\n  reload             Tell the daemon to reload the theme\n\nOptions for change-mode command:\n  --boot-up             Starting the system up\n  --shutdown            Shutting the system down\n  --reboot              Rebooting the system\n  --updates             Applying updates\n  --system-upgrade      Upgrading the OS to a new version\n  --firmware-upgrade    Upgrading firmware to a new version\n  --system-reset        Resetting the OS and erasing all user data\n\nOptions for system-update command:\n  --progress=<integer>    The percentage progress of the updates\n\nOptions for update command:\n  --status=<string>    Tell daemon the current boot status\n\nOptions for update-root-fs command:\n  --new-root-dir=<string>    Root filesystem is about to change\n  --read-write               Root filesystem is no longer read-only\n\nOptions for ask-for-password command:\n  --command=<string>             Command to send password to via standard input\n  --prompt=<string>              Message to display when asking for password\n  --number-of-tries=<integer>    Number of times to ask before giving up (requires --command)\n  --dont-pause-progress          Don't pause boot progress bar while asking\n\nOptions for ask-question command:\n  --command=<string>       Command to send the answer to via standard input\n  --prompt=<string>        Message to display when asking the question\n  --dont-pause-progress    Don't pause boot progress bar while asking\n\nOptions for display-message command:\n  --text=<string>    The message text\n\nOptions for hide-message command:\n  --text=<string>    The message text\n\nOptions for watch-keystroke command:\n  --command=<string>    Command to send keystroke to via standard input\n  --keys=<string>       Keys to become sensitive to\n\nOptions for ignore-keystroke command:\n  --keys=<string>    Keys to remove sensitivity to\n\nOptions for quit command:\n  --retain-splash    Don't explicitly hide boot splash on exit\n\n"
+ran "hide-splash" 0 ""
+ran "deactivate" 0 ""
+ran "reactivate" 0 ""
+ran "deactivate" 0 ""
+ran "quit --retain-splash" 1 ""

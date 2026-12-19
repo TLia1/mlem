@@ -91,6 +91,29 @@ fn qcode(c: char) -> Option<(String, bool)> {
         '.' => ("dot".into(), false),
         '/' => ("slash".into(), false),
         '=' => ("equal".into(), false),
+        ',' => ("comma".into(), false),
+        ';' => ("semicolon".into(), false),
+        '\'' => ("apostrophe".into(), false),
+        '[' => ("bracket_left".into(), false),
+        ']' => ("bracket_right".into(), false),
+        '\\' => ("backslash".into(), false),
+        '!' => ("1".into(), true),
+        '@' => ("2".into(), true),
+        '#' => ("3".into(), true),
+        '$' => ("4".into(), true),
+        '%' => ("5".into(), true),
+        '&' => ("7".into(), true),
+        '*' => ("8".into(), true),
+        '(' => ("9".into(), true),
+        ')' => ("0".into(), true),
+        '_' => ("minus".into(), true),
+        '+' => ("equal".into(), true),
+        ':' => ("semicolon".into(), true),
+        '"' => ("apostrophe".into(), true),
+        '<' => ("comma".into(), true),
+        '>' => ("dot".into(), true),
+        '?' => ("slash".into(), true),
+        '|' => ("backslash".into(), true),
         _ => return None,
     })
 }
@@ -104,6 +127,7 @@ mod tests {
         assert_eq!(qcode('m'), Some(("m".into(), false)));
         assert_eq!(qcode('M'), Some(("m".into(), true)));
         assert_eq!(qcode('\n'), Some(("ret".into(), false)));
+        assert_eq!(qcode('>'), Some(("dot".into(), true)));
         assert_eq!(qcode('é'), None);
     }
 }

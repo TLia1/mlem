@@ -112,6 +112,14 @@ In M1's boots `mlemd` holds tty1 in graphics mode on `simpledrm` well before `vi
 - A dark output with no fbdev frame is the best case for the takeover: nothing has been shown since `simpledrm`'s picture. Whether the client holds back because of graphics mode, or for another reason, is for M3's takeover scenarios to settle.
 - Mlem has to choose the mode itself on such an output. To keep Catnip's picture the same size, it should be the mode `simpledrm` had, not the preferred one (the `mode-change` scenario).
 
+### What M2 found
+
+With Mlem in Plymouth's place, and this computer's Mrrp as the display manager *(VM)*:
+
+- **Mrrp needs no change.** It says `deactivate`, draws its login screen, and says `quit --retain-splash`, through `/usr/bin/plymouth`. No console text came between Mlem's last frame and Mrrp's first, in any of the boots. Whether the picture stayed the same until then is M3's question, with the bridge frame.
+- **The VT is in text mode when `deactivate` comes**, put there by systemd's console agent while `mlemd` held it. Nothing of the console showed while `mlemd` was DRM master, but in text mode the kernel's fbdev client would draw the console over Mlem's last frame at its next scroll, once nobody is master. Rule 7 sets graphics mode again.
+- **`deactivate` is answered within 1 ms** now that the keyboards are let go of after it. Before, it took 26 ms, as journald stamps `mlemd`'s lines.
+
 ## Rules
 
 Each rule comes from a failure known from Plymouth, Mrrp or Catnip, or from the kernel's code. M3's scenarios test every one of them.
@@ -122,9 +130,9 @@ Each rule comes from a failure known from Plymouth, Mrrp or Catnip, or from the 
 4. **A dark output may light up, a lit one never goes dark.** Outputs the firmware left dark are lit with their preferred mode, after the lit ones are steady.
 5. **Take the VT before anything can write to it.** `mlemd` puts the VT in graphics mode, and tells systemd it is ready only then.
 6. **The keyboard is grabbed, not switched off.** A grab ends with the process. A keyboard mode of `K_OFF` would outlive a crash, and the console fallback could not read a key.
-7. **`deactivate` means: finish the flip, give up DRM master, keep the descriptors and the buffers.** Nothing more is drawn, and the VT is not touched again until `reactivate`.
+7. **`deactivate` means: finish the flip, give up DRM master, put the VT back in graphics mode, keep the descriptors and the buffers.** Then the answer, then the keyboards, whose grabs take the kernel some 10 ms each to end. Nothing more is drawn, and the VT is not touched again until `reactivate`. Graphics mode is set again because systemd's console agent puts the VT in text mode when it asks, under Mlem too ([What M2 found](#what-m2-found)).
 8. **Leave with `CLOSEFB`, never `RMFB`.** `RMFB`, and closing the card, switch off a plane that shows the buffer. `CLOSEFB` lets the buffer go and leaves it on screen.
-9. **End on every path.** If nobody says `quit`, the compatibility unit [`plymouth-quit.service`](compatibility.md#units) does at `multi-user.target`, as with Plymouth, and Mlem quits by itself 30 s after `graphical.target` if even that fails.
+9. **End on every path.** If nobody says `quit`, the compatibility unit [`plymouth-quit.service`](compatibility.md#units) does at `multi-user.target`, as with Plymouth. If even that does not happen, because a display manager conflicts with it and never says `quit`, `mlem-quit-late.service` does, 30 s after the moment `plymouth-quit.service` would have run. Not after `graphical.target`: `plymouth-quit-wait.service` holds that target until Mlem has gone. An emergency or rescue shell says `plymouth --wait quit` itself.
 10. **Give the console back when nobody takes over.** `quit` without `--retain-splash`, or with no display manager, puts the VT back in text mode, so that a text login can be seen.
 11. **A splash that hangs loses the display.** systemd's watchdog ends a `mlemd` that has stopped answering, and the unit's `ExecStopPost=` gives the console back. Mrrp kills a splash that has not let go within 2 s; Mlem lets go in well under that.
 

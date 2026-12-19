@@ -1,0 +1,46 @@
+# A workspace of its own: fuzzing needs a nightly compiler, and the rest of
+# Mlem does not. README.md says how to run the targets.
+[workspace]
+
+[package]
+name = "mlem-fuzz"
+description = "Fuzz targets for what Mlem reads from files and from other processes"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+mlem-core = { path = "../crates/mlem-core" }
+
+[[bin]]
+name = "config"
+path = "targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle"
+path = "targets/bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ask_file"
+path = "targets/ask_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plymouth"
+path = "targets/plymouth.rs"
+test = false
+doc = false
+bench = false

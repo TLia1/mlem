@@ -28,6 +28,8 @@ pub const INDEX_LIMIT: usize = 64 * 1024;
 
 /// Names of the entries M1 writes and reads.
 pub mod names {
+    /// The settings, checked, as `Config::to_toml` writes them.
+    pub const SETTINGS: &str = "settings.toml";
     /// The keymap, compiled by xkbcommon, as text.
     pub const KEYMAP: &str = "keymap";
     /// The short names of its layouts, as `XKBLAYOUT` has them: `fr,us`.

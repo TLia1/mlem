@@ -2,7 +2,7 @@
 
 Nine milestones lead from an empty workspace to 1.0. Each one ends in something you can use, and its gate is the definition of done. Mlem unlocks a disk from M1 and replaces Plymouth on the laptop at M7.
 
-**M0 and M1 are done in the VM**: the workspace, the test VM, the camera, the monitor, CI, and the answers to the [questions](../design/README.md#what-has-to-be-tried-first) that the design depends on; then `mlemd` with its plain look, which unlocks the VM's root with no text on the screen, and all ten of M1's scenarios. The laptop's answers, for its own drivers, are still to come, and Mlem has not run there yet. M2 is next. [Milestones](milestones.md) has the steps of each one.
+**M0, M1 and M2 are done in the VM**: the workspace, the test VM, the camera, the monitor, CI, and the answers to the [questions](../design/README.md#what-has-to-be-tried-first) that the design depends on; then `mlemd` with its plain look, which unlocks the VM's root with no text on the screen; then Mlem in Plymouth's place, with Plymouth's socket and command, the settings, the hook, the units, and Mrrp following it unchanged. All fifteen scenarios of M1 and M2 pass. The laptop's answers, for its own drivers, are still to come, and Mlem has not run there yet; neither GDM nor SDDM has been tried, since neither is installed where the VM runs. M3 is next. [Milestones](milestones.md) has the steps of each one.
 
 | Milestone | Scope | Gate |
 | --- | --- | --- |

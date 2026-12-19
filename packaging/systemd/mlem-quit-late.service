@@ -1,0 +1,16 @@
+# Mlem ends on every path (docs/design/handoff.md, rule 9): 30 s after the
+# moment plymouth-quit.service would run, if neither it nor a display manager
+# has said `quit`. Not after multi-user.target: plymouth-quit-wait.service
+# holds that target until Mlem has left. After `deactivate`, Mlem lets go
+# without touching the VT, which is the display manager's by then.
+[Unit]
+Description=End the boot splash if nobody else has
+After=rc-local.service mlem.service systemd-user-sessions.service
+
+[Service]
+# Started once it runs: nothing waits the 30 s.
+Type=exec
+ExecStart=-/usr/bin/mlem quit --after 30
+
+[Install]
+WantedBy=multi-user.target

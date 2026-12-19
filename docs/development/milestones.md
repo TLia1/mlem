@@ -77,6 +77,12 @@ Mlem becomes a drop-in for Plymouth.
 - An abstract socket can be connected to by anyone; the check for root is on every connection, not once.
 - Mrrp's unit conflicts with `plymouth-quit.service`. Without a unit of that name, the ordering silently does nothing.
 - A hook that fails leaves a machine with no initramfs after a kernel update. The hook falls back to defaults instead.
+- `emergency.service`, `rescue.service` and the breakpoint units run `plymouth --wait quit` in the initramfs. Without `/usr/bin/plymouth` there, Mlem stays in front of the emergency shell, as it did in M1 *(VM)*.
+- systemd's console agent puts tty1 in text mode when it starts asking, while `mlemd` holds it. Nothing shows while `mlemd` is DRM master; after `deactivate`, the console's next scroll would. `deactivate` sets graphics mode again *(VM)*.
+- Letting go of a keyboard's grab waits for the kernel, 9 to 13 ms each *(VM)*. Done before the answer, it made `deactivate` take 26 ms.
+- A unit ordered after `multi-user.target` or `graphical.target` that ends Mlem waits for itself: `plymouth-quit-wait.service` holds `multi-user.target` until Mlem has gone.
+- Don't write `/run/plymouth/pid`: it would stop the console agent, which is Mlem's safety net. And don't answer to `plymouth-start.service`: Mrrp sends `SIGKILL` to that name.
+- In the initramfs, systemd's debug generator reads only `rd.systemd.mask=` *(VM)*.
 
 ## M3 · The handoff chain
 

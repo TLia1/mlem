@@ -1,0 +1,17 @@
+# Plymouth's name, because display managers name it: Mrrp, GDM, SDDM and
+# LightDM conflict with it and order after it, and run `plymouth quit`
+# themselves (docs/design/compatibility.md, "Units"). Without a unit of this
+# name, their ordering silently does nothing.
+[Unit]
+Description=End the boot splash
+After=rc-local.service mlem.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+# Without --retain-splash: nobody takes over, so the console comes back.
+ExecStart=-/usr/bin/mlem quit
+RemainAfterExit=yes
+TimeoutSec=20
+
+[Install]
+WantedBy=multi-user.target

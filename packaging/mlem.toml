@@ -1,0 +1,58 @@
+# /etc/mlem/mlem.toml: Mlem's settings (docs/design/configuration.md).
+#
+# Every setting below has the value it has when nothing sets it. Files in
+# /etc/mlem/mlem.d/*.toml are read after this one, in the order of their
+# names, and change only what they name.
+#
+# Settings are read when the initramfs is built, by `mlem bundle`: after a
+# change, rebuild it (`mkinitcpio -P`, or `dracut --regenerate-all`).
+# `mlem check` says what is wrong, with the line and column.
+
+version = 1
+
+[splash]
+# A folder in /etc/mlem/themes or /usr/share/mlem/themes.
+theme = "default"
+# Start with the log shown.
+details = false
+# Seconds of the bridge frame alone before the theme comes in.
+show_after = 0
+
+# The theme's own options, as its [defaults] names them. None by default.
+[theme_options]
+# accent = "#cba6f7"
+# logo = "/etc/mlem/logo.png"
+
+[display]
+# Seconds to wait for the real GPU before animating on simpledrm.
+gpu_wait = 3
+# "auto", or a number from 0.5 to 8.
+scale = "auto"
+# Also show the splash on outputs the firmware left dark.
+light_dark_outputs = true
+
+[unlock]
+# "dots", or "none": nothing shows how much was typed.
+feedback = "dots"
+# The layouts to type the passphrase with. Empty: the layout of
+# /etc/vconsole.conf.
+layouts = []
+# "auto" (when there is more than one), "always" or "never".
+show_layout = "auto"
+
+[handoff]
+# Believe Catnip's handoff variable.
+catnip = true
+# Use the firmware's logo, from the BGRT, when there is nothing better.
+firmware_logo = true
+# Write /run/mlem/handoff.toml for the display manager.
+record = true
+
+[shutdown]
+# The splash at reboot and power-off.
+enable = true
+
+# The plain look's colours, when the theme gives none.
+[plain]
+background = "#000000"
+text = "#e2e2ea"

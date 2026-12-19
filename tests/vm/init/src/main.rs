@@ -89,7 +89,12 @@ fn run() -> Result<()> {
 /// The folders every root has, the links of a merged `/usr`, and the files
 /// of the skeleton.
 fn write_root(skeleton: &Path, root: &Path) -> Result<()> {
-    for dir in ["usr", "dev", "proc", "sys", "run", "tmp", "var", "home", "root", "mnt", "share", "out"] {
+    // /var/log as on a real machine: Plymouth's boot log is opened there
+    // before systemd-tmpfiles makes it, and plymouthd dumps core at quit
+    // when it could not be (cargo xtask record).
+    let dirs =
+        ["usr", "dev", "proc", "sys", "run", "tmp", "var", "var/log", "var/lib", "home", "root", "mnt", "share", "out"];
+    for dir in dirs {
         fs::create_dir(root.join(dir)).with_context(|| format!("creating /{dir}"))?;
     }
     fs::set_permissions(root.join("tmp"), Permissions::from_mode(0o1777))?;

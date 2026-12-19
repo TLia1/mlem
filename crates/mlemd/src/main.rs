@@ -1,5 +1,6 @@
 //! Mlem's daemon (docs/design/architecture.md): it holds the display, the
-//! keyboard and the passphrase. M1 draws the plain look only.
+//! keyboard and the passphrase, and answers on Plymouth's socket. M1 draws
+//! the plain look only.
 //!
 //! `mlemd` runs the loop of docs/design/input.md, "Input and the event
 //! loop": it turns what happens into the state machine's events, and does
@@ -7,6 +8,9 @@
 //!
 //! `mlemd restore-console` is the unit's `ExecStopPost=`: after a crash or
 //! a kill, it gives the console back (docs/design/robustness.md).
+//!
+//! Called `plymouth`, it is Plymouth's command, for the initramfs
+//! ([`plymouth::command`]).
 
 #![forbid(unsafe_code)]
 
@@ -16,6 +20,7 @@ mod keys;
 mod log;
 mod outputs;
 mod plain;
+mod plymouth;
 
 use std::collections::VecDeque;
 use std::ffi::c_int;
@@ -24,6 +29,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use mlem_core::bundle::{self, Index};
+use mlem_core::config::Config;
 use mlem_core::secret::Passphrase;
 use mlem_core::uevent::{Change, Device, Uevent};
 use mlem_core::{Action, Edit, Event, Locks, SecretEdit, Splash, Time};
@@ -55,6 +61,7 @@ const UNREADY_FOR: Duration = Duration::from_secs(2);
 const SIGNALS: u64 = 1;
 const UEVENTS: u64 = 2;
 const AGENT: u64 = 3;
+const PLYMOUTH: u64 = 4;
 /// Cards and keyboards are numbered from here.
 const DEVICES: u64 = 16;
 
@@ -64,6 +71,10 @@ const INITRD_RELEASE: &str = "1/root/etc/initrd-release";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    let name = args.first().map(|name| name.rsplit('/').next().unwrap_or(name)).unwrap_or_default();
+    if name == "plymouth" {
+        return plymouth::command(&args[1..]);
+    }
     match args.get(1).map(String::as_str) {
         None => match Daemon::start() {
             Ok(mut daemon) => {
@@ -123,6 +134,7 @@ struct Daemon {
     vt_signals: (c_int, c_int),
     uevents: Uevents,
     agent: Agent,
+    plymouth: plymouth::Socket,
     notifier: Notifier,
     /// When to tell the watchdog next, and how often.
     watchdog: Option<(Duration, Duration)>,
@@ -141,6 +153,9 @@ struct Daemon {
     draining: bool,
     locks: Locks,
     holding: bool,
+    /// The keyboards are let go of once the actions of the event are done:
+    /// after `deactivate`'s answer (Self::deactivate).
+    ungrab_after: bool,
     real_root: bool,
     /// Cards that were not ready when their uevent came: when to try each
     /// again, and until when.
@@ -174,9 +189,13 @@ impl Daemon {
         if let Err(e) = memory::lock(secret.memory()) {
             warning!("cannot lock the passphrase's buffer in memory: {e}");
         }
-        let keys = Keys::new(read_bundle());
+        let (keymap, config) = read_bundle();
+        let keys = Keys::new(keymap);
         let uevents = Uevents::open()?;
         let agent = Agent::new(&run)?;
+        // Before systemd hears that Mlem is ready: units ordered after it
+        // find the socket.
+        let plymouth = plymouth::Socket::listen();
         let vt = match Vt::in_front(&dev, &sys) {
             Ok(vt) => Some(vt),
             Err(e) => {
@@ -188,6 +207,9 @@ impl Daemon {
         poller.add(&signals, SIGNALS)?;
         poller.add(&uevents, UEVENTS)?;
         poller.add(&agent.watch, AGENT)?;
+        if let Some(listener) = &plymouth.listener {
+            poller.add(listener, PLYMOUTH)?;
+        }
         let now = clock::monotonic();
         let watchdog = notifier.watchdog_every().map(|every| (now + every, every));
         Ok(Self {
@@ -198,13 +220,14 @@ impl Daemon {
             vt_signals,
             uevents,
             agent,
+            plymouth,
             notifier,
             watchdog,
             vt,
             outputs: Outputs::default(),
             keyboards: Keyboards::default(),
             keys,
-            plain: Plain::new(),
+            plain: Plain::with(&config),
             splash: Splash::new(),
             secret,
             typing: None,
@@ -212,6 +235,7 @@ impl Daemon {
             draining: false,
             locks: Locks::default(),
             holding: false,
+            ungrab_after: false,
             real_root: false,
             unready: Vec::new(),
             started,
@@ -301,6 +325,12 @@ impl Daemon {
             AGENT => {
                 for event in self.agent.changes() {
                     self.request(event);
+                }
+            }
+            PLYMOUTH => self.plymouth.accept(&self.poller, &mut self.next_token),
+            token if self.plymouth.owns(token) => {
+                for event in self.plymouth.read(&self.poller, token) {
+                    self.feed(event);
                 }
             }
             token => {
@@ -531,6 +561,9 @@ impl Daemon {
                 }
                 self.act(action);
             }
+            if std::mem::take(&mut self.ungrab_after) {
+                self.grab(false);
+            }
         }
         self.draining = false;
     }
@@ -573,6 +606,9 @@ impl Daemon {
                 Ok(()) => info!("answered through {socket}"),
                 Err(e) => warning!("cannot answer through {socket}: {e}"),
             },
+            Action::Reply { connection, reply } => self.plymouth.reply(connection, reply, &self.secret),
+            Action::Deactivate { console } => self.deactivate(console),
+            Action::Close => self.outputs.close_all(true),
             Action::AllowSwitch => {
                 self.holding = false;
                 self.outputs.master(false);
@@ -634,21 +670,52 @@ impl Daemon {
     }
 
     /// Keyboards first, so that keys reach the console again; then the
-    /// cards; then, with `console`, the VT shows text again.
+    /// cards; then the VT.
     fn let_go(&mut self, console: bool) {
         self.holding = false;
         self.grab(false);
         self.outputs.close_all(true);
         self.outputs.master(false);
-        if console && let Some(vt) = &self.vt {
-            match vt.give_back() {
-                Ok(()) => info!("tty{} shows the console again", vt.number()),
-                Err(e) => warning!("tty{}: {e}", vt.number()),
-            }
+        self.vt_after(console);
+    }
+
+    /// `plymouth deactivate` or `hide-splash`: as [`Self::let_go`], but the
+    /// buffers are kept, to be shown again (docs/design/handoff.md, rule 7).
+    /// The cards and the VT are given up before the answer, the keyboards
+    /// after it: letting go of a grab waits for the kernel's RCU, some 13 ms
+    /// for each keyboard *(VM)*, and the display manager needs only the
+    /// cards to go on.
+    fn deactivate(&mut self, console: bool) {
+        if self.holding {
+            self.holding = false;
+            self.outputs.master(false);
+            self.ungrab_after = true;
+        }
+        self.vt_after(console);
+    }
+
+    /// With `console`, the VT shows text again. Without, it keeps graphics
+    /// mode and Mlem's picture, for the display manager, and the kernel
+    /// switches it again by itself. Graphics mode is set again: systemd's
+    /// console agent puts the VT in text mode when it starts asking, even
+    /// under Mlem *(VM)*, and in text mode the console's next scroll would
+    /// put its own picture on screen once Mlem is no longer DRM master.
+    fn vt_after(&self, console: bool) {
+        let Some(vt) = &self.vt else { return };
+        let result = if console {
+            vt.give_back()
+        } else {
+            vt.set_switching(None).and_then(|()| vt.set_display(Display::Graphics))
+        };
+        match result {
+            Ok(()) if console => info!("tty{} shows the console again", vt.number()),
+            Ok(()) => info!("tty{} keeps the picture, and switches by itself", vt.number()),
+            Err(e) => warning!("tty{}: {e}", vt.number()),
         }
     }
 
     fn grab(&mut self, grab: bool) {
+        self.ungrab_after = false;
         self.keys.release_all();
         for token in self.keyboards.grab(grab) {
             debug!("keyboard {token} forgotten");
@@ -669,32 +736,41 @@ fn described(event: &Event) -> String {
     }
 }
 
-/// The keymap and Compose table from the bundle. Without a bundle, or with
-/// a broken one, the keyboard is a US one.
-fn read_bundle() -> Keymap {
+/// The keymap, the Compose table and the settings from the bundle. Without
+/// a bundle, or with a broken one, the keyboard is a US one, and every
+/// setting has its default.
+fn read_bundle() -> (Keymap, Config) {
     let bytes =
         match std::fs::File::open(BUNDLE).and_then(|file| mlem_sys::dir::read_at_most(&file, BUNDLE_LIMIT as usize)) {
             Ok(bytes) => bytes,
             Err(e) => {
                 warning!("no bundle at {BUNDLE}: {e}");
-                return Keymap::default();
+                return (Keymap::default(), Config::default());
             }
         };
     let index = match Index::parse(&bytes, bytes.len() as u64) {
         Ok(index) => index,
         Err(problem) => {
             warning!("the bundle at {BUNDLE} is not used: {problem}");
-            return Keymap::default();
+            return (Keymap::default(), Config::default());
         }
     };
     let entry =
         |name: &str| index.get(name).map(|entry| bytes[entry.offset as usize..][..entry.length as usize].to_vec());
     let text = |name: &str| entry(name).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     info!("bundle: {} entries", index.entries.len());
-    Keymap {
+    // `mlem bundle` checked them: a problem here is a bundle of another version.
+    let mut config = Config::default();
+    if let Some(settings) = text(bundle::names::SETTINGS) {
+        for problem in config.apply(std::path::Path::new(bundle::names::SETTINGS), &settings) {
+            warning!("bundle: {problem}");
+        }
+    }
+    let keymap = Keymap {
         keymap: text(bundle::names::KEYMAP),
         layouts: text(bundle::names::LAYOUTS),
         compose: entry(bundle::names::COMPOSE),
         compose_locale: text(bundle::names::COMPOSE_LOCALE),
-    }
+    };
+    (keymap, config)
 }

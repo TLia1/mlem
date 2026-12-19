@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tests/vm/camera", "tests/vm/first-frame", "tests/vm/init", "tests/vm/monitor", "tests/vm/probes", "tests/vm/scenarios", "xtask"]
+members = ["crates/*", "tests/vm/camera", "tests/vm/first-frame", "tests/vm/init", "tests/vm/monitor", "tests/vm/probes", "tests/vm/recorder", "tests/vm/scenarios", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,6 +29,8 @@ serde_json = "1.0"
 # Without Wayland's shared memory: the keymap comes from the bundle as text.
 xkbcommon = { version = "0.9.0", default-features = false }
 zeroize = "1.9.2"
+# Mrrp's: the parser keeps the place of every key, for the messages.
+toml = { version = "1.2.3", default-features = false, features = ["parse", "std"] }
 slint = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "renderer-software", "std", "unstable-fontique-012"] }
 slint-interpreter = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "renderer-software", "std"] }
 

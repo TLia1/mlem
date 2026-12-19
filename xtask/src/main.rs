@@ -4,6 +4,7 @@
 //! cargo xtask vm    [--shell] [--window] [--no-catnip] [--gpu DEVICE] [--film] [--fresh]
 //! cargo xtask probe [--gpu DEVICE…] [QUESTION…]
 //! cargo xtask test  [--gpu DEVICE] [SCENARIO…]
+//! cargo xtask record
 //! cargo xtask lint
 //! cargo xtask deps
 //! ```
@@ -18,6 +19,7 @@ mod kernel;
 mod lines;
 mod paths;
 mod probe;
+mod record;
 mod scenarios;
 mod setup;
 mod vm;
@@ -50,6 +52,12 @@ enum Cli {
     /// Each boot leaves its files in target/vm/test/SCENARIO, with the film
     /// when it failed; report.txt there has all of it.
     Test(TestArgs),
+    /// Record what systemd, the plymouth command and Plymouth's daemon send
+    /// each other during a boot of the VM with Plymouth, into
+    /// tests/recordings/plymouth.
+    ///
+    /// Plymouth comes from this computer, which must have it installed.
+    Record,
     /// rustfmt check, Clippy (warnings denied), `deps`, and no absolute
     /// path in mlemd.
     Lint,
@@ -149,6 +157,7 @@ fn main() -> ExitCode {
         Cli::Vm(args) => vm::run(&args),
         Cli::Probe(args) => probe::run(&args),
         Cli::Test(args) => scenarios::run(&args),
+        Cli::Record => record::run(),
         Cli::Lint => lint(),
         Cli::Deps => deps::check(),
     };

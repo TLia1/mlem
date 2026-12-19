@@ -1,19 +1,14 @@
 #!/bin/bash
-# The test VM's own part of its initramfs (cargo xtask vm): Mlem as its
-# package's hook would add it, the monitor, the probes, the prototype
-# renderer, and their units. Each of the VM's units starts only when the
-# kernel's command line asks for it. xtask says where the programs are, in
-# MLEM_VM_PROGRAMS and MLEM_VM_MLEMD, and the units, in MLEM_VM_UNITS and
-# MLEM_VM_MLEM_UNITS. The bundle is the run's own, added after (xtask/src/vm.rs).
+# The test VM's own part of its initramfs (cargo xtask vm): the monitor, the
+# probes, the prototype renderer, the scenarios' agent and the recorder, and
+# their units. Each of the VM's units starts only when the kernel's command
+# line asks for it. Mlem itself comes from its package's hook, before this
+# one (xtask/src/initramfs.rs). xtask says where the programs are, in
+# MLEM_VM_PROGRAMS, and the units, in MLEM_VM_UNITS.
 
 build() {
     local program unit
-    # As docs/development/packaging.md, "The mkinitcpio hook", has it.
-    add_binary "$MLEM_VM_MLEMD" /usr/lib/mlem/mlemd
-    add_file "$MLEM_VM_MLEM_UNITS/mlem.service" /usr/lib/systemd/system/mlem.service 644
-    add_symlink /usr/lib/systemd/system/sysinit.target.wants/mlem.service ../mlem.service
-
-    for program in mlem-vm-monitor mlem-vm-probes mlem-vm-first-frame mlem-vm-scenario; do
+    for program in mlem-vm-monitor mlem-vm-probes mlem-vm-first-frame mlem-vm-scenario mlem-vm-recorder; do
         add_file "$MLEM_VM_PROGRAMS/$program" "/usr/lib/mlem-vm/$program" 755
     done
     for unit in "$MLEM_VM_UNITS"/*.service; do
@@ -21,10 +16,13 @@ build() {
         add_symlink "/usr/lib/systemd/system/sysinit.target.wants/${unit##*/}" "../${unit##*/}"
     done
     add_file "$MLEM_VM_UNITS/sysusr-usr.mount.d/mlem-vm.conf" /etc/systemd/system/sysusr-usr.mount.d/mlem-vm.conf 644
+    # Only with Plymouth's hook, for cargo xtask record (tests/vm/recorder).
+    add_file "$MLEM_VM_UNITS/plymouth-start.service.d/mlem-vm.conf" \
+        /etc/systemd/system/plymouth-start.service.d/mlem-vm.conf 644
 }
 
 help() {
     cat <<HELPEOF
-Mlem, the monitor and the probes of Mlem's test VM. Not for a real machine.
+The monitor, the probes and the scenarios of Mlem's test VM. Not for a real machine.
 HELPEOF
 }

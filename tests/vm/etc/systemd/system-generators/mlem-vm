@@ -1,0 +1,87 @@
+#!/bin/sh
+# The test VM's /usr is this computer's, with whatever it has installed, and
+# Mlem is the run's own, in /share (xtask/src/vm.rs). This makes the real
+# root look like a machine with Mlem's package installed and Plymouth's not:
+# Plymouth's units masked, Mlem's in their place, and the run's mlem as
+# /usr/bin/plymouth. Mlem's units are on the disk, in /etc/mlem-vm/units,
+# as packaging/systemd has them.
+#
+# With mlem.vm.record on the command line it is the other way round, for
+# cargo xtask record: Plymouth as this computer has it, with its quit units
+# held until the recorder lets them go (tests/vm/recorder).
+set -eu
+normal=$1
+units=/usr/lib/systemd/system
+
+if grep -qw mlem.vm.record /proc/cmdline; then
+    for unit in plymouth-quit.service plymouth-quit-wait.service; do
+        mkdir -p "$normal/$unit.d"
+        cat >"$normal/$unit.d/mlem-vm-record.conf" <<UNIT
+[Service]
+ExecStartPre=/bin/sh -c 'until [ -e /run/mlem-vm/recorded ]; do sleep 0.1; done'
+TimeoutStartSec=infinity
+UNIT
+    done
+    exit 0
+fi
+
+# Plymouth, uninstalled. The two units others name are Mlem's now.
+for path in "$units"/plymouth-*.service "$units"/systemd-ask-password-plymouth.*; do
+    [ -e "$path" ] || continue
+    unit=${path##*/}
+    case $unit in
+    plymouth-quit.service | plymouth-quit-wait.service) ;;
+    *) ln -sf /dev/null "$normal/$unit" ;;
+    esac
+done
+
+# Mlem, installed and enabled: its units, with the run's programs in
+# /share, each wanted by what its [Install] section names, as
+# `systemctl enable` would have it.
+scenario=$(sed -n 's/.*mlem\.vm\.scenario=\([^ ]*\).*/\1/p' /proc/cmdline)
+for path in /etc/mlem-vm/units/*.service; do
+    unit=${path##*/}
+    # A scenario says itself when Mlem leaves; only no-quit waits for this.
+    if [ "$unit" = mlem-quit-late.service ] && [ -n "$scenario" ] && [ "$scenario" != no-quit ]; then
+        continue
+    fi
+    sed 's|/usr/lib/mlem/|/share/mlem/|g; s|/usr/bin/mlem\b|/share/mlem/mlem|g' "$path" >"$normal/$unit"
+    for target in $(sed -n 's/^WantedBy=//p' "$path"); do
+        mkdir -p "$normal/$target.wants"
+        ln -sf "../$unit" "$normal/$target.wants/$unit"
+    done
+done
+
+# A scenario says itself when Mlem is told to quit (tests/vm/scenarios,
+# release-quit).
+if [ -n "$scenario" ]; then
+    mkdir -p "$normal/plymouth-quit.service.d"
+    cat >"$normal/plymouth-quit.service.d/mlem-vm-scenario.conf" <<UNIT
+[Service]
+ExecStartPre=/bin/sh -c 'until [ -e /run/mlem-vm/quit ]; do sleep 0.1; done'
+TimeoutStartSec=infinity
+UNIT
+fi
+
+# This computer's Mrrp as the display manager, for to-mrrp: it says
+# deactivate and quit through /usr/bin/plymouth, as with Plymouth.
+if [ "$scenario" = to-mrrp ] && [ -e "$units/mrrp.service" ]; then
+    ln -sf "$units/mrrp.service" "$normal/display-manager.service"
+fi
+
+cat >"$normal/usr-bin-plymouth.mount" <<UNIT
+# /usr/bin/plymouth is the run's mlem, as the package's link would be.
+[Unit]
+Description=The run's mlem as /usr/bin/plymouth
+DefaultDependencies=no
+Requires=share.mount
+After=share.mount
+Before=local-fs.target
+
+[Mount]
+What=/share/mlem/mlem
+Where=/usr/bin/plymouth
+Options=bind,ro
+UNIT
+mkdir -p "$normal/local-fs.target.wants"
+ln -sf ../usr-bin-plymouth.mount "$normal/local-fs.target.wants/usr-bin-plymouth.mount"

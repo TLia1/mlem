@@ -73,12 +73,31 @@ fn format(dir: &Path, disk: &Path, kernel: &Kernel) -> Result<()> {
     fs::write(share.join("uuid"), LUKS_UUID)?;
     crate::vm::copy_tree(&root().join("tests/vm/etc"), &share.join("root/etc"))?;
     // The initramfs's units are in the real root too, as a package would put
-    // them: a unit that crosses the switch finds its file there again.
-    for entry in fs::read_dir(root().join(UNITS))?.chain(fs::read_dir(root().join(PACKAGED_UNITS))?) {
-        let path = entry?.path();
-        if path.extension().is_some_and(|extension| extension == "service") {
-            let name = path.file_name().context("a unit without a name")?;
-            fs::copy(&path, share.join("root/etc/systemd/system").join(name))?;
+    // them: a unit that crosses the switch finds its file there again. Mlem's
+    // own are put in place at each boot by the VM's generator, unless the
+    // boot is Plymouth's (tests/vm/etc/systemd/system-generators/mlem-vm).
+    let copy_units = |from: &str, to: &Path| -> Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(root().join(from))? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "service") {
+                let name = path.file_name().context("a unit without a name")?;
+                fs::copy(&path, to.join(name))?;
+            }
+        }
+        Ok(())
+    };
+    copy_units(UNITS, &share.join("root/etc/systemd/system"))?;
+    copy_units(PACKAGED_UNITS, &share.join("root/etc/mlem-vm/units"))?;
+    // What this computer's Mrrp needs from /etc, where it is installed
+    // (to-mrrp): its PAM files, and the fonts' configuration.
+    for (from, to) in mrrp_files()? {
+        let to = share.join("root/etc").join(to);
+        fs::create_dir_all(to.parent().context("a file in /etc")?)?;
+        if from.is_dir() {
+            crate::vm::copy_tree(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
         }
     }
 
@@ -103,6 +122,23 @@ fn format(dir: &Path, disk: &Path, kernel: &Kernel) -> Result<()> {
     Ok(())
 }
 
+/// This computer's files that its Mrrp needs in the VM's /etc, and where
+/// they go there; none when Mrrp is not installed.
+fn mrrp_files() -> Result<Vec<(PathBuf, PathBuf)>> {
+    if !Path::new("/usr/lib/systemd/system/mrrp.service").exists() {
+        return Ok(Vec::new());
+    }
+    let mut files = vec![(PathBuf::from("/etc/fonts"), PathBuf::from("fonts"))];
+    for entry in fs::read_dir("/etc/pam.d")? {
+        let name = entry?.file_name();
+        if name.to_string_lossy().starts_with("mrrp") {
+            files.push((Path::new("/etc/pam.d").join(&name), Path::new("pam.d").join(&name)));
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 /// The units that `tests/vm/initcpio/install/mlem-vm` puts in the initramfs.
 const UNITS: &str = "tests/vm/initcpio/units";
 /// Mlem's own, as the package installs them.
@@ -118,6 +154,9 @@ fn stamp() -> Result<u64> {
     hash.write(LUKS_UUID.as_bytes());
     for dir in ["tests/vm/etc", "tests/vm/init", UNITS, PACKAGED_UNITS] {
         hash_tree(&root().join(dir), Path::new(dir), &mut hash)?;
+    }
+    for (_, to) in mrrp_files()? {
+        hash.write(to.as_os_str().as_encoded_bytes());
     }
     Ok(hash.0)
 }

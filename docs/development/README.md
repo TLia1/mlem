@@ -28,7 +28,7 @@ For the virtual machine, you also need QEMU, OVMF (`edk2-ovmf` on Arch), mtools 
 
 ## Running it
 
-The whole boot in the virtual machine, in a window: OVMF, Catnip, the kernel, Mlem asking for the passphrase of the encrypted root (`mlem`, or `pêche`), and Mrrp's login screen (user `tester`, password `mrrp`). Until M3 there is no Mrrp in the VM: Mlem, with only its plain look, is stopped at `multi-user.target` by a stand-in for `mlem quit` (`mlem-vm-quit.service`), and a getty asks for a login on the console:
+The whole boot in the virtual machine, in a window: OVMF, Catnip, the kernel, Mlem asking for the passphrase of the encrypted root (`mlem`, or `pêche`), and Mrrp's login screen (user `tester`, password `mrrp`). Until M3 the VM has no display manager of its own: Mlem, with only its plain look, is stopped at `multi-user.target` by `plymouth-quit.service`, which runs `mlem quit` as on a machine without one, and a getty asks for a login on the console. Only the `to-mrrp` scenario starts the Mrrp installed on this computer:
 
 ```bash
 cargo xtask vm
@@ -107,6 +107,7 @@ Comments in the code name the document that explains more, and its section: `(do
 | `cargo xtask vm [--shell] [--window] [--film] [--fresh] [--no-catnip] [--gpu DEVICE] [--append ARGUMENTS]` | M0 | Boots the VM with the freshly built Mlem in its initramfs |
 | `cargo xtask vm [--no-mrrp] [--theme NAME]` | M3, M4 | The same, without Mrrp, or with another theme |
 | `cargo xtask test [SCENARIO…] [--gpu DEVICE]` | M1 | Runs the scenarios in that VM, one boot each, filmed |
+| `cargo xtask record` | M2 | Boots the VM with this computer's Plymouth, and writes down what systemd, the `plymouth` command and Plymouth send each other: `tests/recordings/plymouth` |
 | `cargo xtask lint` | M0 | Checks the formatting, runs Clippy with warnings denied, then `deps` and the absolute paths in `mlemd` |
 | `cargo xtask deps` | M0 | Checks `mlemd`'s dependencies against the allow-list |
 | `cargo xtask probe [QUESTION…] [--gpu DEVICE…]` | M0 | Runs the prototypes that answer [the questions](../design/README.md#what-has-to-be-tried-first) in the VM, each on the graphics cards it is about. On this computer's spare VT, with `--here`, it is not written yet |
@@ -121,13 +122,13 @@ Comments in the code name the document that explains more, and its section: `(do
 
 ## Fuzzing
 
-The fuzz targets `config`, `bundle`, `handoff_var`, `bgrt`, `ask_file` and `plymouth` need a nightly compiler and `cargo install cargo-fuzz`:
+The fuzz targets `config`, `bundle`, `ask_file` and `plymouth` are in `fuzz/`, a workspace of its own; `handoff_var` and `bgrt` come with M3. They need a nightly compiler and `cargo install cargo-fuzz`:
 
 ```bash
-cargo +nightly fuzz run plymouth
+cargo +nightly fuzz run plymouth corpus/plymouth seeds/plymouth
 ```
 
-`plymouth` starts from the recordings in `tests/recordings`, which M2 makes of systemd and Plymouth talking.
+Each starts from its seeds in `fuzz/seeds`: `plymouth`'s are the recording in `tests/recordings`, both ways; `config`'s and `bundle`'s, `packaging/mlem.toml`. `fuzz/README.md` says what each one checks.
 
 ## Repository layout
 
@@ -148,18 +149,19 @@ mlem/
 ├── themes/                 # bundled themes: default, minimal, and the Penumbra port
 ├── packaging/              # units, mkinitcpio hook, dracut module, PKGBUILD, manual pages
 ├── fuzz/                   # fuzz targets, a workspace of its own
-├── xtask/                  # cargo xtask vm | test | lint | deps | probe | golden | size | dist
+├── xtask/                  # cargo xtask vm | test | record | lint | deps | probe | golden | size | dist
 ├── tests/
 │   ├── golden/             # pictures of bridge frames and themes
 │   ├── recordings/         # what systemd and Plymouth send each other, byte for byte
 │   └── vm/
 │       ├── esp/            # the ESP's skeleton: Catnip's configuration and themes
-│       ├── etc/            # the real root's /etc skeleton, with crypttab
+│       ├── etc/            # the real root's /etc skeleton, with crypttab, and the generator that installs Mlem
 │       ├── camera/         # watches the screen from the host, through QMP
 │       ├── init/           # the setup mode's init: formats the disk and writes the root
 │       ├── initcpio/       # the VM's own mkinitcpio hook and units
 │       ├── monitor/        # watches the CRTCs from inside the VM
 │       ├── probes/         # the prototypes of cargo xtask probe
+│       ├── recorder/       # stands between Plymouth and its clients, for cargo xtask record
 │       ├── first-frame/    # a throwaway renderer, for the question about its first frame
 │       └── scenarios/      # what cargo xtask test runs
 ├── .github/workflows/      # CI

@@ -2379,6 +2379,7 @@ name = "mlem-core"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "toml",
  "zeroize",
 ]
 
@@ -2447,6 +2448,14 @@ dependencies = [
  "anyhow",
  "drm 0.15.0",
  "libc",
+ "rustix 1.1.6",
+]
+
+[[package]]
+name = "mlem-vm-recorder"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "rustix 1.1.6",
 ]
 

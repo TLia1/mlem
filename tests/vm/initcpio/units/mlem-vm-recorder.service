@@ -1,0 +1,20 @@
+# The recorder of cargo xtask record (tests/vm/recorder): it listens where
+# plymouthd would, passes every connection on to plymouthd in its own
+# network namespace, and tells xtask what went each way, from the initramfs
+# into the real root.
+[Unit]
+Description=Record what systemd and Plymouth say to each other
+DefaultDependencies=no
+ConditionKernelCommandLine=mlem.vm.record
+# plymouthd is there, in its own namespace, and nobody has asked anything yet.
+After=plymouth-start.service
+Before=systemd-ask-password-plymouth.service cryptsetup-pre.target sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
+IgnoreOnIsolate=yes
+
+[Service]
+Type=notify
+ExecStart=@/usr/lib/mlem-vm/mlem-vm-recorder @mlem-vm-recorder
+KillMode=mixed
+SendSIGKILL=no

@@ -16,9 +16,12 @@
 //! mlemd PID                 after kill-mlemd, stop-mlemd and find-mlemd
 //! memory PRIVATE RSS        after mlemd-memory: its private memory and its RSS, in kB
 //! leds NAME caps_lock=B num_lock=B   after leds, for each keyboard
-//! show KEY=VALUE            after show-mlem, one line for each property
+//! show KEY=VALUE            after show-mlem or show UNIT, one line for each property
 //! shown                     the end of those
 //! answer TEXT               what an agent answered to ask
+//! ran ID STATUS HEX         after run: plymouth's exit status, and what it printed
+//! vt N text|graphics        after vt: the VT in front, and its mode
+//! quit-released             after release-quit
 //! log LINE                  after journal or mlem-log, one for each line of the
 //!                           boot's journal, or of mlem.service's
 //! logged                    the end of those
@@ -26,9 +29,11 @@
 //! ```
 //!
 //! and does what xtask says: `kill-mlemd`, `stop-mlemd`, `find-mlemd`, `mlemd-memory`,
-//! `leds`, `show-mlem`, `ask ID`, `journal`, `mlem-log`. It is static, so that it goes
-//! on after the switch to the real root, when the initramfs's libraries are
-//! gone.
+//! `leds`, `show-mlem`, `show UNIT`, `ask ID`, `journal`, `mlem-log`, `vt`,
+//! `release-quit` (plymouth-quit.service may go on: the VM's generator holds
+//! it until then), and `run ID ARGUMENTS`, with the arguments of `plymouth`
+//! after tabs. It is static, so that it goes on after the switch to the real
+//! root, when the initramfs's libraries are gone.
 
 mod port;
 
@@ -98,9 +103,10 @@ fn obey(port: &Port, command: &str) -> Result<()> {
             port.say(&format!("memory {private} {}", kb("Rss:")));
             Ok(())
         }
-        ("show-mlem", _) => {
+        (command @ ("show-mlem" | "show"), unit) => {
+            let unit = if command == "show-mlem" { "mlem.service" } else { unit };
             let out = Command::new("systemctl")
-                .args(["show", "mlem.service", "--property=ActiveState,SubState,MainPID,Result,FragmentPath"])
+                .args(["show", unit, "--property=ActiveState,SubState,MainPID,Result,FragmentPath"])
                 .output()
                 .context("running systemctl")?;
             for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -141,8 +147,62 @@ fn obey(port: &Port, command: &str) -> Result<()> {
             port.say("logged");
             Ok(())
         }
+        ("run", rest) => {
+            let mut words = rest.split('\t');
+            let id = words.next().unwrap_or_default().to_owned();
+            let arguments: Vec<String> = words.map(str::to_owned).collect();
+            let port = port.clone();
+            // `ask-for-password` waits for keys, and `--wait` for the end.
+            thread::spawn(move || match Command::new("plymouth").args(&arguments).output() {
+                Ok(out) => {
+                    let printed: Vec<u8> = out.stdout.iter().chain(&out.stderr).copied().collect();
+                    let hex: String = printed.iter().map(|byte| format!("{byte:02x}")).collect();
+                    let status = out.status.code().unwrap_or(-1);
+                    port.say(&format!("ran {id} {status} {hex}"));
+                }
+                Err(e) => port.say(&format!("error run {id}: {e}")),
+            });
+            Ok(())
+        }
+        ("release-quit", _) => {
+            fs::create_dir_all("/run/mlem-vm")?;
+            fs::write("/run/mlem-vm/quit", "")?;
+            port.say("quit-released");
+            Ok(())
+        }
+        ("vt", _) => {
+            let (number, graphics) = vt_in_front()?;
+            port.say(&format!("vt {number} {}", if graphics { "graphics" } else { "text" }));
+            Ok(())
+        }
         _ => bail!("no such command"),
     }
+}
+
+/// The VT in front (`VT_GETSTATE`), and whether it is in graphics mode (`KDGETMODE`).
+fn vt_in_front() -> Result<(u16, bool)> {
+    #[repr(C)]
+    struct VtStat {
+        active: u16,
+        signal: u16,
+        state: u16,
+    }
+    const VT_GETSTATE: libc::c_ulong = 0x5603;
+    const KDGETMODE: libc::c_ulong = 0x4B3B;
+    let tty0 = File::open("/dev/tty0").context("opening /dev/tty0")?;
+    let mut state = VtStat { active: 0, signal: 0, state: 0 };
+    // SAFETY: VT_GETSTATE writes one `struct vt_stat`, whose layout `VtStat` has.
+    if unsafe { libc::ioctl(tty0.as_raw_fd(), VT_GETSTATE, &raw mut state) } < 0 {
+        bail!("VT_GETSTATE: {}", std::io::Error::last_os_error());
+    }
+    let tty = File::open(format!("/dev/tty{}", state.active))?;
+    let mut mode: libc::c_int = 0;
+    // SAFETY: KDGETMODE writes one int.
+    if unsafe { libc::ioctl(tty.as_raw_fd(), KDGETMODE, &raw mut mode) } < 0 {
+        bail!("KDGETMODE: {}", std::io::Error::last_os_error());
+    }
+    // KD_TEXT is 0, KD_GRAPHICS 1.
+    Ok((state.active, mode != 0))
 }
 
 fn signal_mlemd(port: &Port, signal: Signal) -> Result<()> {

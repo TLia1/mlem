@@ -31,8 +31,14 @@ use crate::{Gpu, VmArgs, cargo_command, esp, initramfs, root, setup, target_dir}
 /// under them, are static, so they are built for a named target: otherwise
 /// cargo would link build scripts and procedural macros the same way.
 pub const STATIC_TARGET: &str = "x86_64-unknown-linux-gnu";
-pub const STATIC_PROGRAMS: [&str; 5] =
-    ["mlem-vm-init", "mlem-vm-monitor", "mlem-vm-probes", "mlem-vm-first-frame", "mlem-vm-scenario"];
+pub const STATIC_PROGRAMS: [&str; 6] = [
+    "mlem-vm-init",
+    "mlem-vm-monitor",
+    "mlem-vm-probes",
+    "mlem-vm-first-frame",
+    "mlem-vm-scenario",
+    "mlem-vm-recorder",
+];
 
 /// The VM's screen, which OVMF, Catnip and the kernel take over.
 const SCREEN: &str = "xres=1920,yres=1080";
@@ -45,8 +51,19 @@ pub enum Screen {
     Hidden,
 }
 
+/// The boot splash the VM is installed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Splash {
+    /// Mlem's package, and no Plymouth: the run's own Mlem.
+    Mlem,
+    /// Plymouth as this computer has it, and Mlem switched off, for
+    /// `cargo xtask record` (`mlem.vm.record` on the command line).
+    Plymouth,
+}
+
 #[derive(Debug)]
 pub struct Vm {
+    pub splash: Splash,
     pub screen: Screen,
     /// The serial port on this terminal instead of in `serial.log`.
     pub terminal: bool,
@@ -110,6 +127,7 @@ pub fn run(args: &VmArgs) -> Result<()> {
     arguments.extend(args.append.iter().cloned());
     let catnip = !args.no_catnip;
     let vm = Vm {
+        splash: Splash::Mlem,
         screen,
         terminal: args.shell,
         catnip,
@@ -169,7 +187,7 @@ impl Vm {
         }
         let kernel = crate::kernel::Kernel::find()?;
         let disk = setup::ensure_disk(&shared, &kernel, fresh)?;
-        let initramfs = initramfs::build(&shared, &kernel)?;
+        let initramfs = initramfs::build(&shared, &kernel, self.splash)?;
 
         fs::create_dir_all(dir)?;
         let initramfs = with_bundle(&initramfs, dir, self.vconsole.as_deref())?;
@@ -185,9 +203,13 @@ impl Vm {
         }
         fs::create_dir(dir.join("out"))?;
         fs::create_dir(dir.join("share"))?;
-        // The real root's mlemd, for its ExecStopPost= (tests/vm/etc/systemd/system/mlem.service.d).
+        // The real root's Mlem: mlemd for its unit's ExecStopPost=, mlem for
+        // `plymouth` and the units that end Mlem
+        // (tests/vm/etc/systemd/system-generators/mlem-vm).
         fs::create_dir(dir.join("share/mlem"))?;
-        fs::copy(mlem_programs()?.join("mlemd"), dir.join("share/mlem/mlemd"))?;
+        for program in ["mlemd", "mlem"] {
+            fs::copy(mlem_programs()?.join(program), dir.join("share/mlem").join(program))?;
+        }
         let (code, vars) = ovmf()?;
         fs::copy(&vars, dir.join("vars.fd")).with_context(|| format!("copying {}", vars.display()))?;
 

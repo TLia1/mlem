@@ -7,7 +7,7 @@ Decisions are tested as pure functions in milliseconds, pictures as images, and 
 | Unit tests | Host, every commit | Settings, the bundle, Plymouth's requests, ask files, the handoff variable, BMP, progress | `cargo test` |
 | Property tests | Host, every commit | The splash's state machine under events in any order | `proptest` |
 | Recordings | Host, every commit | Plymouth's protocol, against what systemd and Plymouth really sent | `tests/recordings` |
-| Fuzzing | Host, nightly | Every parser of foreign input | `cargo-fuzz` |
+| Fuzzing | Host, nightly | Every parser of foreign input: settings, the bundle, ask files, Plymouth's protocol and the `plymouth` command's arguments | `cargo-fuzz`, in `fuzz/` ([README](../../fuzz/README.md)) |
 | Golden images | Host, every commit | Bridge frames from each source, pixel for pixel against `catnip-preview`; bundled themes in three sizes and each phase | `mlem-preview --screenshot` |
 | VM scenarios | On a machine with KVM, not in CI yet | Real boots: firmware, Catnip, the kernel, systemd, LUKS, Mrrp | `cargo xtask test` |
 | Real hardware | Before each release | GPUs and their drivers' takeover, panels, several monitors | A checklist and a phone's camera |
@@ -31,7 +31,7 @@ Together they cover what the eye sees. A phone filming at 240 frames per second 
 | `two-disks` | A second disk from `crypttab` in the real root asks after the switch, and is answered; with the same passphrase, nobody asks twice |
 | `token` | With `swtpm`, the TPM unlocks without a prompt; with a wrong PCR, the recovery key's prompt appears and works |
 | `fido2-message` | A simulated token's "touch it" message is shown, and goes when it is touched |
-| `timeout` | A request that expires disappears from the screen |
+| `timeout` | A request that expires disappears from the screen, and Mlem leaves for the emergency shell that follows |
 | `serial` | With a serial console, the passphrase can be typed there instead, and the screen's prompt goes away |
 | `layout` | With `fr:latin9` and a passphrase with a dead key, `pêche`, the disk unlocks; the layout is shown |
 | `caps-lock` | The theme is told, and the keyboard's light is right |
@@ -46,7 +46,7 @@ Together they cover what the eye sees. A phone filming at 240 frames per second 
 | `catnip-mismatch` | Catnip's picture is not in the bundle: the bridge frame is its colour, and the theme comes in over it |
 | `no-catnip` | OVMF starts the kernel directly: the firmware's logo is the bridge frame |
 | `mode-change` | Catnip set another mode than the firmware's: Mlem keeps it, and makes no mode-set |
-| `to-mrrp` | `deactivate` is answered within 20 ms; Mlem's last frame stays until the greeter's first; the handoff record is there and then gone |
+| `to-mrrp` | `deactivate` is answered within 20 ms; Mlem's last frame stays until the greeter's first; the handoff record is there and then gone. In M2, with the Mrrp installed on the host: `deactivate` within 20 ms, no console text before the login screen, Mlem gone at `quit`, and a login opens the session |
 | `to-getty` | Without a display manager, the console shows a login prompt after `quit` |
 | `to-gdm`, `to-sddm` | As `to-mrrp`, with that display manager, if it is installed on the host |
 | `plymouth-command` | Every option of the `plymouth` command does what the [table](../design/compatibility.md#the-plymouth-command) says |
@@ -74,13 +74,17 @@ The VM boots as a real machine does: OVMF, then Catnip from an ESP image, then t
 - Keys are typed through QMP's `send-key` from outside, so that they also reach the initramfs, where nothing of the scenario runs yet. The guest's keyboard layout therefore matters, as in Mrrp's VM.
 - Each scenario has an agent in the VM, `tests/vm/scenarios`, started early in the initramfs by a unit of its own when the command line names the scenario. It follows PID 1 into the real root, as `mlemd` does, and talks to xtask through the VM's port `mlem.probe`: it reports the requests as they come and go, and does what xtask asks, such as `kill -9` on `mlemd`, reading the keyboards' lights, or `systemctl show mlem`. It sends `mlemd`'s journal over the port, from either side of the switch.
 - The camera tells Mlem's pictures from the console's by colour: the plain look uses no colour of the console's palette, even at the edges of its letters, and the console uses nothing else. Each scenario checks that no picture from Catnip's hand-over on has more than 40 pixels of that palette, except where the scenario wants the console.
-- The VM's own hook, `tests/vm/initcpio`, puts the monitor, the probes and their units into the initramfs. Each unit starts only when the command line asks for it (`mlem.vm.monitor`, `mlem.vm.probe=NAME`), and the same units are in the real root, as a package would put them there.
+- Mlem comes into the initramfs through its package's hook, `packaging/initcpio`, with the run's programs in the place of the package's. The VM's own hook, `tests/vm/initcpio`, comes after it, with the monitor, the probes, the scenarios' agent, the recorder and their units. Each of those starts only when the command line asks for it (`mlem.vm.monitor`, `mlem.vm.probe=NAME`, `mlem.vm.scenario=NAME`, `mlem.vm.record`), and the same units are in the real root, as a package would put them there.
+- In the real root, the VM's generator, `tests/vm/etc/systemd/system-generators/mlem-vm`, makes it look as if Mlem's package were installed and Plymouth's not: Plymouth's units masked, Mlem's from `packaging/systemd` enabled as their `[Install]` says, and the run's `mlem` mounted on `/usr/bin/plymouth`. A scenario holds `plymouth-quit.service` until it says `release-quit`, and leaves `mlem-quit-late.service` out, except `no-quit`. For `to-mrrp` it makes the host's Mrrp the display manager; the setup copies Mrrp's PAM files and the fonts' configuration from the host's `/etc` when Mrrp is installed.
+- `cargo xtask record` boots with Plymouth instead, and the recorder, `tests/vm/recorder`, stands between Plymouth's socket and everybody who connects to it, and writes down what each side sends: `tests/recordings/plymouth` ([its README](../../tests/recordings/README.md)).
 - The probes talk to xtask through a virtio serial port, `mlem.probe`, and the monitor writes to another, `mlem.monitor`. A probe can wait at a step while xtask looks at the screen or types.
 
 **Watch out**
 
 - `/usr` over 9p needs the 9p modules loaded before `sysusr-usr.mount`. The VM's hook adds a drop-in that orders the mount after `systemd-modules-load.service`; without it, the mount sometimes fails.
-- The real root's `/usr` is the host's, so whatever the host has installed runs in the VM after the switch: on a host with Plymouth, its units start there and talk to whatever listens on Plymouth's socket. `--append plymouth.enable=0` turns them off.
+- The real root's `/usr` is the host's, so whatever the host has installed runs in the VM after the switch. The generator masks Plymouth's units; anything else the host has, a display manager for one, only starts if the VM's `/etc` enables it.
+- systemd's debug generator reads only `rd.`-prefixed options in the initramfs: `systemd.mask=` there is `rd.systemd.mask=`.
+- Typing in the initramfs's emergency shell needs `systemd.setenv=SYSTEMD_SULOGIN_FORCE=1`: its root account is locked, and sulogin asks for Enter first (`emergency`).
 - OVMF picks 1280x800 for `virtio-vga` and `qxl`, but 1920x1080 for `bochs`, whatever `xres` and `yres` say. The real drivers then set the monitor's preferred mode, 1920x1080.
 - OVMF prints `BdsDxe: loading Boot0002…` on the screen, below its logo, when it starts Catnip from the ESP. Catnip clears the screen to black when it starts the kernel, today. Without Catnip, the logo stays alone.
 - The camera is slower than the monitor: a picture that lasts less than 20 ms can be missed, and a picture still on its way can be taken for the one before. Look at the monitor's log beside the film.

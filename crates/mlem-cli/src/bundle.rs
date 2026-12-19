@@ -1,15 +1,18 @@
 //! `mlem bundle`: the one file in the initramfs with what `mlemd` needs
 //! from the system (docs/design/configuration.md, "The bundle"). M1 puts
-//! in the keymap and the Compose table (docs/design/input.md, "Keymap").
+//! in the keymap and the Compose table (docs/design/input.md, "Keymap"),
+//! M2 the settings.
 //!
 //! It never fails: an initramfs hook that stops would leave a machine
 //! without an initramfs. Whatever cannot be had is left out, and `mlemd`
-//! uses its own: a US keyboard, and no dead keys.
+//! uses its own: a US keyboard, and no dead keys. A setting that is wrong
+//! has its default, and the rest of its file still counts.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use mlem_core::bundle::{self, names};
+use mlem_core::config::Severity;
 use mlem_core::env_file;
 use xkbcommon::xkb::{self, compose};
 
@@ -42,6 +45,14 @@ pub struct Made {
 /// Compose tables of this system.
 pub fn make(root: &Path) -> Made {
     let mut notes = Vec::new();
+    let (config, problems) = crate::settings::load(root);
+    for problem in &problems {
+        notes.push(problem.in_full());
+    }
+    if problems.iter().any(|problem| problem.severity == Severity::Error) {
+        notes.push("the settings above that are wrong have their defaults in this bundle: see `mlem check`".to_owned());
+    }
+    let settings = config.to_toml();
     let vconsole = fs::read_to_string(root.join("etc/vconsole.conf")).unwrap_or_default();
     let names = names_from(&vconsole, &fs::read_to_string(KBD_MODEL_MAP).unwrap_or_default(), &mut notes);
     let context = xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
@@ -79,7 +90,7 @@ pub fn make(root: &Path) -> Made {
         parses
     });
 
-    let mut entries: Vec<(&str, &[u8])> = Vec::new();
+    let mut entries: Vec<(&str, &[u8])> = vec![(names::SETTINGS, settings.as_bytes())];
     if let Some(keymap) = &keymap {
         entries.push((names::KEYMAP, keymap.as_bytes()));
         entries.push((names::LAYOUTS, names.layout.as_bytes()));
@@ -324,6 +335,7 @@ mod tests {
             Some(String::from_utf8_lossy(&made.bytes[entry.offset as usize..][..entry.length as usize]).into_owned())
         };
         assert_eq!(entry(names::LAYOUTS).as_deref(), Some("fr,us"), "{:?}", made.notes);
+        assert_eq!(entry(names::SETTINGS), Some(mlem_core::config::Config::default().to_toml()));
         assert!(entry(names::KEYMAP).is_some_and(|keymap| keymap.contains("xkb_keymap")));
         if Path::new(X11_LOCALE).join("compose.dir").exists() {
             assert_eq!(entry(names::COMPOSE_LOCALE).as_deref(), Some("fr_FR.UTF-8"));

@@ -6,9 +6,9 @@ The package is called `mlem`. It conflicts with `plymouth` and provides it, beca
 | --- | --- |
 | `/usr/bin/mlem` | The command |
 | `/usr/bin/plymouth` | A link to `mlem` |
-| `/usr/lib/mlem/` | `mlemd`, `mlem-renderer`, and `mlem.toml` with every setting |
+| `/usr/lib/mlem/` | `mlemd`, `mlem-renderer`, and `mlem.toml` with every setting (`packaging/mlem.toml`) |
 | `/usr/share/mlem/themes/` | Bundled themes |
-| `/usr/lib/systemd/system/` | `mlem.service`, `mlem-shutdown.service`, `mlem-save.service`, and `plymouth-quit.service` and `plymouth-quit-wait.service` for others to name |
+| `/usr/lib/systemd/system/` | `mlem.service`, `mlem-quit-late.service`, `mlem-shutdown.service`, `mlem-save.service`, and `plymouth-quit.service` and `plymouth-quit-wait.service` for others to name |
 | `/usr/lib/initcpio/` | The mkinitcpio hook `mlem`: `install/mlem` |
 | `/usr/lib/dracut/modules.d/90mlem/` | The dracut module |
 | `/usr/lib/tmpfiles.d/mlem.conf` | `d /var/lib/mlem 0755 root root` |
@@ -53,58 +53,32 @@ WantedBy=sysinit.target
 
 In the real root, `systemctl enable mlem` lets it start late on a system whose initramfs has none. When the initramfs had it, systemd knows it as running already and starts nothing.
 
-`plymouth-quit.service`, for display managers to conflict with and order after:
+The other three are in `packaging/systemd`, and each is wanted by `multi-user.target`, as Plymouth's two are:
 
-```ini
-[Unit]
-Description=End the boot splash
-After=rc-local.service mlem.service systemd-user-sessions.service
+| Unit | Runs | Why |
+| --- | --- | --- |
+| `plymouth-quit.service` | `mlem quit`, once, after `systemd-user-sessions.service` | Display managers conflict with it and order after it. A display manager replaces it with its own `plymouth quit` |
+| `plymouth-quit-wait.service` | `mlem wait`, with no time limit | getty and others order after it: a text login waits until Mlem has given the console back |
+| `mlem-quit-late.service` | `mlem quit --after 30`, `Type=exec` | Mlem ends on every path, also when a display manager conflicts with `plymouth-quit.service` and never says `quit` ([rule 9](../design/handoff.md#rules)) |
 
-[Service]
-Type=oneshot
-ExecStart=-/usr/bin/mlem quit
-RemainAfterExit=yes
-TimeoutSec=20
-```
-
-It is wanted by `multi-user.target`, as Plymouth's is. A display manager that conflicts with it replaces it with its own `plymouth quit`.
+The `no-quit` and `to-getty` scenarios boot with them *(VM)*.
 
 ## The mkinitcpio hook
 
-```bash
-#!/bin/bash
-# /usr/lib/initcpio/install/mlem
+`packaging/initcpio/install/mlem`, which the test VM's initramfs is built with (`cargo xtask vm`), with the run's programs in the place of the package's. In `build()`:
 
-build() {
-    if ! command -v add_systemd_unit >/dev/null; then
-        error "mlem needs the 'systemd' hook before it in HOOKS"
-        return 0
-    fi
-    local bundle
-    bundle=$(mktemp -d) || return 0
-    # Never fails: on any mistake it bundles the defaults and says why.
-    /usr/bin/mlem bundle --out "$bundle"
-    add_file "$bundle/bundle" /usr/lib/mlem/bundle
-    add_binary /usr/lib/mlem/mlemd
-    add_file /usr/lib/mlem/mlem-renderer
-    add_systemd_unit mlem.service
-    add_symlink /usr/lib/systemd/system/sysinit.target.wants/mlem.service ../mlem.service
-    rm -rf "$bundle"
-}
+1. If the `systemd` hook has not put systemd in the image, it says so with `error`, adds nothing, and returns 0.
+2. `add_binary /usr/lib/mlem/mlemd`, with its libraries.
+3. `/usr/bin/plymouth` as a link to `mlemd`, for the units that run `plymouth --wait quit` in the initramfs.
+4. `mlem.service`, and its link in `sysinit.target.wants`.
+5. `mlem bundle` into a folder of `mktemp`, and the bundle as `/usr/lib/mlem/bundle`. If `mlem bundle` fails, the hook says so with `warning`, and `mlemd` starts with its defaults.
 
-help() {
-    cat <<HELPEOF
-Mlem, the boot splash: draws from the initramfs and asks for the passphrases of
-encrypted disks. Put it after 'systemd' in HOOKS. Settings and the theme are
-read from /etc/mlem when the image is built; 'mlem apply' rebuilds it.
-HELPEOF
-}
-```
+It returns 0 on every path: an image that is not written after a kernel update is a machine that does not boot. `mlem bundle` itself never fails on a wrong setting: the setting has its default, and the problem is printed (`mlem check` prints the same).
 
-`mlem-renderer` is static, so it needs no `add_binary` and no libraries. The DRM and keyboard drivers come from the `kms` and `keyboard` hooks, as with Plymouth.
+From M4, `mlem-renderer` too. It is static, so it needs no `add_binary` and no libraries. The DRM and keyboard drivers come from the `kms` and `keyboard` hooks, as with Plymouth.
 
 ## For other distributions
 
-The dracut module does the same as the hook, in `module-setup.sh`: `check()` returns 0 when `mlem` is installed, so dracut includes it as it would Plymouth, and `install()` runs `mlem bundle` and installs the same four files. For `ukify` and mkosi-initrd, `mlem bundle --cpio FILE` writes the same files as an extra cpio archive.
+The dracut module, `packaging/dracut/90mlem/module-setup.sh`, does the same as the hook: `check()` returns 0 when `mlem` and `mlemd` are installed, so dracut includes it as it would Plymouth; `depends()` names `systemd`; `install()` adds `mlemd`, the `plymouth` link, the unit and its link, and the bundle, and never fails. It has not been run yet: dracut is not installed on the computer the VM runs on. For `ukify` and mkosi-initrd, `mlem bundle --cpio FILE` will write the same files as an extra cpio archive.
 
 `cargo xtask dist --for fedora` (or `debian`, `opensuse`) lays out the files for that one's packagers, from M8.
