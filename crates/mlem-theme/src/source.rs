@@ -22,6 +22,12 @@ const WIDGETS: &str = include_str!("../ui/widgets.slint");
 const BUILT_IN: &str = include_str!("../../../themes/default/theme.slint");
 const BUILT_IN_FILE: &str = include_str!("../../../themes/default/theme.toml");
 
+/// The details view that Mlem draws in the place of a theme.
+const DETAILS: &str = include_str!("../ui/details.slint");
+
+/// What the details view is called, as a theme.
+pub const DETAILS_NAME: &str = "details";
+
 /// Where these texts claim to be. No such folder exists.
 const BUILT_IN_FOLDER: &str = "/mlem-built-in";
 
@@ -59,6 +65,17 @@ impl Source {
         let folder = PathBuf::from(BUILT_IN_FOLDER);
         let (file, problems) = ThemeFile::read(&folder.join(THEME_FILE), BUILT_IN_FILE);
         Self { name: DEFAULT.to_owned(), folder, file, problems }
+    }
+
+    /// The details view, as Mlem draws it for every theme but those that
+    /// draw it themselves: it has no entry of its own.
+    pub fn details() -> Self {
+        let file = ThemeFile {
+            entry: "details.slint".to_owned(),
+            entry_transition: mlem_core::config::theme::Transition::Fade(0),
+            ..ThemeFile::default()
+        };
+        Self { name: DETAILS_NAME.to_owned(), folder: PathBuf::from(BUILT_IN_FOLDER), file, problems: Vec::new() }
     }
 
     /// The theme of this name. Without a folder, the default one is the one
@@ -335,6 +352,7 @@ fn built_in_file(path: &Path) -> Option<&'static str> {
         "mlem.slint" => Some(INTERFACE),
         "widgets.slint" => Some(WIDGETS),
         "theme.slint" => Some(BUILT_IN),
+        "details.slint" => Some(DETAILS),
         _ => None,
     }
 }

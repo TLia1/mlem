@@ -1,7 +1,8 @@
 //! `cargo xtask test`: the scenarios of docs/development/testing.md that M1
-//! to M4 can pass, each a boot of the test VM, or several for `stall` and
+//! to M5 can pass, each a boot of the test VM, or several for `stall` and
 //! `hundred-boots`. M3's look at the handoff chain too (`chain.rs`). From
-//! M4 on, each can run with each theme (`--theme`).
+//! M4 on, each can run with each theme (`--theme`). M5's go on until QEMU
+//! stops: `update`, `reboot` and `poweroff` watch the screen to the end.
 //!
 //! Each boot has the camera on the screen, the agent of
 //! `tests/vm/scenarios` in the VM, and QMP's keyboard. The screen is read
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
-use mlem_core::plain::{CONSOLE, ERROR, Rgb, TEXT, WARNING};
+use mlem_core::plain::{CONSOLE, DIM, ERROR, Rgb, TEXT, WARNING};
 use mlem_vm_camera::{Camera, Film, Picture};
 
 use crate::chain;
@@ -106,6 +107,26 @@ pub enum Scenario {
     /// another number), and never a gap. Not in the default list: it takes
     /// most of an hour.
     HundredBoots,
+    /// Three more disks in the real root's crypttab: the one with the root's
+    /// passphrase asks nothing, and the two others ask at once after the
+    /// switch, and are answered.
+    TwoDisks,
+    /// Two disks in the real root's crypttab that only the TPM opens, with
+    /// swtpm: `tpm` opens without a request, and `moved`, sealed to a PCR
+    /// value that is not there, asks for its recovery key, which opens it.
+    Token,
+    /// systemd-cryptsetup's "confirm presence on security token" message,
+    /// its bytes on Plymouth's socket: a prompt without a field, gone when
+    /// the empty message hides it.
+    Fido2Message,
+    /// An offline update: its mode, its progress and a message, then a
+    /// reboot; the update stays on screen until QEMU stops.
+    Update,
+    /// A reboot once the boot is over: the theme's "Restarting" until QEMU
+    /// stops, from a mlemd that mlem-shutdown@reboot.service starts.
+    Reboot,
+    /// The same with a power-off, and "Powering off".
+    Poweroff,
 }
 
 impl Scenario {
@@ -182,6 +203,10 @@ const STALLS: [(&str, &str); 6] = [
     ("mlemd-at-quit", "stall mrrp-greeter mlemd 2000"),
 ];
 
+/// How long before saying "reboot: Restarting system" the kernel may
+/// switch the outputs off: it measured 170 ms *(VM)*.
+const OUTPUTS_OFF: Duration = Duration::from_millis(500);
+
 /// The plain look draws its text with at least this many pixels, and so
 /// do the themes of `themes`, which use its colours.
 const SOME: usize = 40;
@@ -249,6 +274,10 @@ struct Boot {
     /// What the camera saw at Catnip's handoff: its pixels are not console
     /// text, whatever their colours.
     handoff_frame: Option<Arc<Picture>>,
+    /// QEMU has stopped by itself: the agent is gone.
+    stopped: bool,
+    /// mlemd's journal, read before the VM stopped.
+    kept_log: Option<String>,
 }
 
 fn try_scenario(scenario: Scenario, gpu: Gpu, theme: &str, dir: &Path) -> Result<String> {
@@ -304,6 +333,11 @@ fn boot_once(scenario: Scenario, gpu: Gpu, theme: &str, dir: &Path, round: Round
     let theme = if scenario == Scenario::BrokenTheme { "broken" } else { theme };
     let mut arguments = vec![format!("mlem.vm.scenario={name}"), "mlem.debug=1".to_owned()];
     let mut vconsole = None;
+    let more_disks: &'static [&'static str] = match scenario {
+        Scenario::TwoDisks => &setup::TWO_DISKS,
+        Scenario::Token => &setup::TOKEN_DISKS,
+        _ => &[],
+    };
     match scenario {
         // The last console= is /dev/console, where systemd's console agent asks.
         Scenario::Serial => arguments.push("console=ttyS0".to_owned()),
@@ -319,10 +353,18 @@ fn boot_once(scenario: Scenario, gpu: Gpu, theme: &str, dir: &Path, round: Round
         }
         // The real driver waits for the scenario to load it.
         Scenario::LateGpu => arguments.push(format!("modprobe.blacklist={}", gpu.driver())),
+        // As the system-update generator would have it, with /system-update.
+        Scenario::Update => arguments.push("systemd.unit=system-update.target".to_owned()),
         _ => {}
     }
     if scenario.chain() {
         arguments.push("mlem.vm.monitor".to_owned());
+    }
+    // More for the kernel's command line, to look into a failure: such as
+    // `loglevel=6 systemd.journald.forward_to_kmsg=1`, which puts the
+    // journal on the serial port, up to the end of a shutdown.
+    if let Ok(more) = std::env::var("MLEM_VM_APPEND") {
+        arguments.extend(more.split_whitespace().map(str::to_owned));
     }
     let filmed = gpu != Gpu::None && gpu != Gpu::VirtioVgaGl;
     let vm = Vm {
@@ -339,6 +381,8 @@ fn boot_once(scenario: Scenario, gpu: Gpu, theme: &str, dir: &Path, round: Round
         catnip_settings: scenario.catnip_settings(),
         catnip_pictures: scenario != Scenario::CatnipMismatch,
         theme: theme.to_owned(),
+        more_disks,
+        tpm: scenario == Scenario::Token,
     };
     let mut running = vm.prepare(dir, false)?.start()?;
     let camera = if filmed { Some(Camera::start(running.qmp.clone(), running.started, dir)?) } else { None };
@@ -357,6 +401,8 @@ fn boot_once(scenario: Scenario, gpu: Gpu, theme: &str, dir: &Path, round: Round
         runs: 0,
         theme: theme.to_owned(),
         handoff_frame: None,
+        stopped: false,
+        kept_log: None,
     };
     let result = script(scenario, &mut boot, round);
     // The requests' files as systemd wrote them, for tests/recordings.
@@ -371,14 +417,14 @@ fn boot_once(scenario: Scenario, gpu: Gpu, theme: &str, dir: &Path, round: Round
             }
         }
     }
-    // mlemd's journal, kept on every run.
-    let log = boot.journal("mlem-log");
+    // mlemd's journal, kept on every run: after a reboot, as it was before.
+    let log = boot.kept_log.take().unwrap_or_else(|| boot.journal("mlem-log"));
     fs::write(dir.join("mlem.log"), &log)?;
     if result.is_err() {
         // The whole journal is in the real root: get there through the
         // serial console, where systemd's console agent asks too. Its
         // prompt ends with no newline, so it cannot be waited for.
-        if !boot.in_real_root() {
+        if !boot.in_real_root() && !boot.stopped {
             let _ = boot.serial.send(setup::PASSPHRASE);
             let _ = boot.agent.wait_for(0, Duration::from_secs(30), |line| (line == "real-root").then_some(()));
         }
@@ -633,18 +679,27 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
             boot.agent.send("find-mlemd")?;
             let (pid, _) =
                 boot.agent_line(Duration::from_secs(5), |line| line.strip_prefix("mlemd ").map(str::to_owned))?;
-            let from = boot.read;
-            boot.agent.send("show-mlem")?;
-            boot.agent_line(Duration::from_secs(10), |line| (line == "shown").then_some(()))?;
-            let all = boot.agent.all();
-            let shown = |key: &str| {
-                all[from..]
-                    .iter()
-                    .find_map(|(_, line)| line.strip_prefix("show ")?.strip_prefix(key)?.strip_prefix('='))
-                    .unwrap_or("?")
-                    .to_owned()
+            // PID 1 may still be starting again in the real root, and then
+            // `systemctl` gets no answer: it is asked again.
+            let mut tries = 0;
+            let (state, main_pid) = loop {
+                let from = boot.read;
+                boot.agent.send("show-mlem")?;
+                boot.agent_line(Duration::from_secs(10), |line| (line == "shown").then_some(()))?;
+                let all = boot.agent.all();
+                let shown = |key: &str| {
+                    all[from..]
+                        .iter()
+                        .find_map(|(_, line)| line.strip_prefix("show ")?.strip_prefix(key)?.strip_prefix('='))
+                        .unwrap_or("?")
+                        .to_owned()
+                };
+                tries += 1;
+                if shown("ActiveState") != "?" || tries == 10 {
+                    break (shown("ActiveState"), shown("MainPID"));
+                }
+                thread::sleep(Duration::from_millis(500));
             };
-            let (state, main_pid) = (shown("ActiveState"), shown("MainPID"));
             boot.note(&format!(
                 "In the real root, mlem.service is {state}, its main process {main_pid}, and @mlemd is {pid}."
             ));
@@ -764,6 +819,46 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
             }
             boot.check_record()?;
         }
+        Scenario::TwoDisks => two_disks(boot)?,
+        Scenario::Token => token(boot)?,
+        Scenario::Fido2Message => fido2_message(boot)?,
+        Scenario::Update => {
+            boot.unlock(setup::PASSPHRASE)?;
+            // /usr/bin/plymouth is mounted with local-fs.target.
+            thread::sleep(Duration::from_secs(2));
+            // As PackageKit's offline update says them.
+            expect(boot.plymouth(&["change-mode", "--updates"])?, 0, "change-mode --updates")?;
+            expect(boot.plymouth(&["system-update", "--progress=40"])?, 0, "system-update")?;
+            expect(boot.plymouth(&["display-message", "--text=Installing 3 of 7 packages"])?, 0, "display-message")?;
+            boot.screen(Duration::from_secs(5), "the update's progress", |picture| count(picture, DIM) > SOME)?;
+            boot.snap("update")?;
+            boot.note("change-mode --updates, its progress and a message were on screen.");
+            // The outputs off, and QEMU's own words on the screen.
+            text_from = Some(boot.shut_down("reboot", "the update")?);
+        }
+        Scenario::Reboot | Scenario::Poweroff => {
+            boot.unlock(setup::PASSPHRASE)?;
+            thread::sleep(Duration::from_secs(1));
+            boot.agent.send("release-quit")?;
+            let (_, released) =
+                boot.agent_line(Duration::from_secs(5), |line| (line == "quit-released").then_some(()))?;
+            // A getty from now on, until mlemd is back.
+            text_from = Some(released);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while boot.mlem_state()?.0 != "inactive" {
+                if Instant::now() > deadline {
+                    bail!("Mlem was still there 20 s after plymouth-quit.service was let go");
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+            boot.check_saved()?;
+            let (command, phase) = if scenario == Scenario::Reboot {
+                ("reboot", "\"Restarting\"")
+            } else {
+                ("poweroff", "\"Powering off\"")
+            };
+            boot.shut_down(command, phase)?;
+        }
         Scenario::NoGpu => unreachable!(),
     }
     // A moment for whatever comes next to reach the screen.
@@ -776,6 +871,162 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
         Some(handed) => check_no_text(&film, handed, text_from, &mut boot.notes)?,
         None => boot.note("Catnip's hand-over is not in the serial log: the screen was not checked for text."),
     }
+    Ok(())
+}
+
+/// `two-disks`: after the switch, `second` and `third` ask at once, and
+/// `same` nothing: systemd tries the root's passphrase, which it kept in the
+/// kernel's keyring, first. Each that asks is answered on Mlem's prompt.
+fn two_disks(boot: &mut Boot) -> Result<()> {
+    let from = boot.agent.all().len();
+    boot.unlock(setup::PASSPHRASE)?;
+    let disk = |message: &str| ["same", "second", "third"].into_iter().find(|name| message.contains(name));
+    // The requests of the real root: their files, by disk.
+    let mut asked: Vec<(String, &str)> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while asked.len() < 2 {
+        if Instant::now() > deadline {
+            bail!("only {asked:?} asked within 60 s of the real root");
+        }
+        for (_, line) in &boot.agent.all()[from..] {
+            let Some((file, message)) = line.strip_prefix("asked ").and_then(|rest| rest.split_once(' ')) else {
+                continue;
+            };
+            if let Some(name) = disk(message)
+                && !asked.iter().any(|(known, _)| known == file)
+            {
+                if name == "same" {
+                    bail!("the disk with the root's passphrase asked again: {message:?}");
+                }
+                asked.push((file.to_owned(), name));
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let gone =
+        |boot: &Boot, file: &str| boot.agent.all()[from..].iter().any(|(_, line)| line == &format!("gone {file}"));
+    if asked.iter().any(|(file, _)| gone(boot, file)) {
+        bail!("{asked:?} did not ask at once");
+    }
+    boot.screen(Duration::from_secs(10), "Mlem's prompt for the disks", |picture| count(picture, TEXT) > SOME)?;
+    boot.snap("two-requests")?;
+    boot.note(&format!("{} and {} asked at once after the switch.", asked[0].1, asked[1].1));
+    for round in 0..2 {
+        let waiting: Vec<&(String, &str)> = asked.iter().filter(|(file, _)| !gone(boot, file)).collect();
+        let Some((file, _)) = waiting.first().copied() else { break };
+        let file = file.clone();
+        if round > 0 {
+            boot.screen(Duration::from_secs(10), "the second prompt", |picture| count(picture, TEXT) > SOME)?;
+        }
+        boot.type_text(&format!("{}\n", setup::MORE_PASSPHRASE))?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while asked.iter().filter(|(file, _)| gone(boot, file)).count() <= round {
+            if Instant::now() > deadline {
+                bail!("{file} stayed after its passphrase was typed");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        // The other may go by itself: systemd keeps what was typed.
+        thread::sleep(Duration::from_secs(1));
+    }
+    for name in ["same", "second", "third"] {
+        let state = boot.unit_state(&format!("systemd-cryptsetup@{name}.service"))?;
+        if state != "active" {
+            bail!("systemd-cryptsetup@{name}.service is {state}");
+        }
+    }
+    boot.note("The three disks are open, and the one with the root's passphrase asked nothing.");
+    boot.screen(Duration::from_secs(5), "the prompt gone", |picture| count(picture, TEXT) == 0)?;
+    Ok(())
+}
+
+/// `token`: the TPM opens `tpm` without a request, and `moved`, whose PCR
+/// is not what it was sealed to, asks for its recovery key, which opens it.
+fn token(boot: &mut Boot) -> Result<()> {
+    let key = setup::recovery_key(&target_dir().join("vm"), "moved")?;
+    let from = boot.agent.all().len();
+    boot.unlock(setup::PASSPHRASE)?;
+    let switched = boot.agent.all().iter().find(|(_, line)| line == "real-root").map(|(at, _)| *at);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (at, file, message) = loop {
+        if Instant::now() > deadline {
+            bail!("moved asked nothing within 60 s of the real root");
+        }
+        let mut found = None;
+        for (at, line) in &boot.agent.all()[from..] {
+            let Some((file, message)) = line.strip_prefix("asked ").and_then(|rest| rest.split_once(' ')) else {
+                continue;
+            };
+            if message.contains("tpm") {
+                bail!("the disk the TPM opens asked: {message:?}");
+            }
+            if message.contains("moved") {
+                found = Some((*at, file.to_owned(), message.to_owned()));
+            }
+        }
+        if let Some(found) = found {
+            break found;
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    // What mlem-core reads as a recovery key (crates/mlem-core/src/ask.rs).
+    if !message.contains("recovery key") || message.contains("passphrase") {
+        bail!("moved asked for something else than its recovery key: {message:?}");
+    }
+    let after = switched.map_or(String::new(), |switched| {
+        format!(", {:.1} s after the switch", at.saturating_sub(switched).as_secs_f64())
+    });
+    boot.note(&format!("moved asked {message:?}{after}."));
+    boot.screen(Duration::from_secs(10), "Mlem's prompt for the recovery key", |picture| count(picture, TEXT) > SOME)?;
+    boot.snap("recovery-key")?;
+    boot.wait_active("systemd-cryptsetup@tpm.service", Duration::from_secs(20))?;
+    boot.note("tpm was opened by the TPM, and asked nothing.");
+    boot.type_text(&format!("{key}\n"))?;
+    let gone = format!("gone {file}");
+    boot.agent_line(Duration::from_secs(20), |line| (line == gone).then_some(()))
+        .with_context(|| format!("{file} stayed after the recovery key was typed"))?;
+    // The request goes when systemd-cryptsetup has the key, before it has
+    // opened the disk with it.
+    boot.wait_active("systemd-cryptsetup@moved.service", Duration::from_secs(10))?;
+    boot.note(&format!("Its recovery key, {} characters typed, opened moved.", key.len()));
+    boot.screen(Duration::from_secs(5), "the prompt gone", |picture| count(picture, TEXT) == 0)?;
+    Ok(())
+}
+
+/// systemd-cryptsetup's message for a FIDO2 token, as its
+/// `plymouth_send_msg` writes it to the socket: `M` with the text, then
+/// `A` to pause the progress, or `a` to go on, in one packet.
+fn plymouth_message(text: &str, pause: bool) -> String {
+    let mut bytes = vec![b'M', 2, u8::try_from(text.len() + 1).expect("a short message")];
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.extend_from_slice(&[0, if pause { b'A' } else { b'a' }, 0]);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `fido2-message`: in the real root, with Mlem still there, the message
+/// that asks for the token to be touched, then the empty one that hides it
+/// once it was (src/shared/libfido2-util.c, and plymouth_hide_message).
+fn fido2_message(boot: &mut Boot) -> Result<()> {
+    boot.unlock(setup::PASSPHRASE)?;
+    boot.screen(Duration::from_secs(5), "the prompt gone", |picture| count(picture, TEXT) == 0)?;
+    thread::sleep(Duration::from_secs(1));
+    let touch = "Please confirm presence on security token to unlock.";
+    for (bytes, what, shown) in [
+        (plymouth_message(touch, true), "the touch prompt", true),
+        (plymouth_message("", false), "the touch prompt gone", false),
+    ] {
+        boot.agent.send(&format!("send {bytes}"))?;
+        let (answer, _) =
+            boot.agent_line(Duration::from_secs(5), |line| line.strip_prefix("sent ").map(str::to_owned))?;
+        if !answer.starts_with("06") {
+            bail!("Plymouth's socket answered {answer:?} to the message, not ACK");
+        }
+        boot.screen(Duration::from_secs(5), what, |picture| (count(picture, TEXT) > SOME) == shown)?;
+        if shown {
+            boot.snap("touch")?;
+        }
+    }
+    boot.note("The token's message was a prompt without a field, and the empty message took it away.");
     Ok(())
 }
 
@@ -1030,6 +1281,9 @@ impl Boot {
     /// The boot's journal so far (`journal`), or mlem.service's (`mlem-log`),
     /// as the agent sends it.
     fn journal(&self, command: &str) -> String {
+        if self.stopped {
+            return "(the VM had stopped)\n".to_owned();
+        }
         let from = self.agent.all().len();
         if self.agent.send(command).is_err() {
             return String::new();
@@ -1650,6 +1904,135 @@ impl Boot {
             bail!("the VT in front is {mode}, not in {wanted} mode");
         }
         Ok(())
+    }
+
+    /// A unit's ActiveState.
+    fn unit_state(&mut self, unit: &str) -> Result<String> {
+        let from = self.agent.all().len();
+        self.agent.send(&format!("show {unit}"))?;
+        self.agent.wait_for(from, Duration::from_secs(10), |line| (line == "shown").then_some(()));
+        let all = self.agent.all();
+        Ok(all[from..].iter().find_map(|(_, line)| line.strip_prefix("show ActiveState=")).unwrap_or("?").to_owned())
+    }
+
+    /// Waits for `unit` to be active, at most `timeout`.
+    fn wait_active(&mut self, unit: &str, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let state = self.unit_state(unit)?;
+            if state == "active" {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                bail!("{unit} is {state}, {} s on", timeout.as_secs());
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// mlem-save.service has put the boot in the state, with its units.
+    fn check_saved(&mut self) -> Result<()> {
+        // It runs once Mlem has gone.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let saved = self.cat("/var/lib/mlem/state.toml");
+            if let Ok(bytes) = saved {
+                let state = mlem_core::state::State::read(&String::from_utf8_lossy(&bytes))
+                    .map_err(|e| anyhow::anyhow!("/var/lib/mlem/state.toml: {e}"))?;
+                let boot = state.boots.first().context("the state has no boot")?;
+                self.note(&format!(
+                    "mlem save kept the boot: {} ms to the end, {} ms of it waiting, {} units.",
+                    boot.end_ms,
+                    boot.waiting_ms,
+                    boot.units.len()
+                ));
+                if boot.units.is_empty() || boot.end_ms <= boot.waiting_ms {
+                    bail!("the boot that was saved has no units, or no time but the waiting");
+                }
+                return Ok(());
+            }
+            // The agent's error for the missing file is not a failure yet.
+            self.read = self.agent.all().len();
+            if Instant::now() > deadline {
+                bail!("mlem-save.service wrote no /var/lib/mlem/state.toml");
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// `systemctl COMMAND` in the VM, then the screen until QEMU stops:
+    /// the theme's phase, `what`, in the plain look's dim colour, comes and
+    /// stays, and no console text is seen from then on. Returns when the
+    /// kernel may have switched the outputs off, on the camera's clock.
+    fn shut_down(&mut self, command: &str, what: &str) -> Result<Duration> {
+        self.kept_log = Some(self.journal("mlem-log"));
+        self.agent.send(&format!("systemctl {command}"))?;
+        let (_, asked) =
+            self.agent_line(Duration::from_secs(5), |line| line.starts_with("systemctl ").then_some(()))?;
+        let shown = self.screen(Duration::from_secs(30), what, |picture| count(picture, DIM) > SOME)?;
+        self.snap(command)?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.running.child.try_wait()?.is_none() {
+            if Instant::now() > deadline {
+                bail!("QEMU was still running 60 s after systemctl {command}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        self.stopped = true;
+        let ended = self.running.started.elapsed();
+        // The kernel switches the outputs off in device_shutdown(), just
+        // before it says so: QEMU then shows "Display output is not
+        // active." That is the machine stopping, not Mlem leaving.
+        let serial = self.serial.all();
+        let said = serial
+            .iter()
+            .find(|(_, line)| line.contains("reboot: Restarting system") || line.contains("reboot: Power down"))
+            .map(|(at, _)| *at);
+        let off = said.map_or(ended, |at| at.saturating_sub(OUTPUTS_OFF));
+        let film = self.camera.as_ref().map(Camera::film).unwrap_or_default();
+        let first = film.at(shown).map(|frame| film.picture(frame).clone()).context("no picture of the phase")?;
+        let mut last = None;
+        for frame in film.frames().iter().filter(|frame| frame.at >= shown && frame.at < off) {
+            let picture = film.picture(frame);
+            let text = new_console(picture, &first);
+            if text > SOME {
+                bail!(
+                    "console text at {:.0} ms, after {what} ({text} pixels of the console's colours; {})",
+                    ms(frame.at),
+                    picture.describe()
+                );
+            }
+            last = Some((frame.at, picture.clone()));
+        }
+        let (last_at, last) = last.context("no picture after the phase")?;
+        // The spinner moves to the end: the phase has gone when its text has.
+        let gone = film
+            .frames()
+            .iter()
+            .find(|frame| frame.at > last_at && count(film.picture(frame), DIM) <= SOME)
+            .map(|frame| frame.at);
+        let mut said_what = what.to_owned();
+        if let Some(first) = said_what.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        self.note(&format!(
+            "{said_what} was on screen {:.0} ms after systemctl {command}, and stayed {:.1} s, until {}.",
+            ms(shown.saturating_sub(asked)),
+            gone.unwrap_or(ended).saturating_sub(shown).as_secs_f64(),
+            match (gone, said) {
+                (Some(gone), Some(said)) => format!(
+                    "the kernel switched the outputs off, {:.0} ms before it said so",
+                    ms(said.saturating_sub(gone))
+                ),
+                (None, _) => "QEMU stopped".to_owned(),
+                (Some(_), None) => "the screen changed, and the kernel said nothing of the end".to_owned(),
+            }
+        ));
+        if count(&last, DIM) <= SOME {
+            bail!("the last picture, at {:.0} ms, no longer shows {what}: {}", ms(last_at), last.describe());
+        }
+        last.save(&self.running.dir.join("last.png"))?;
+        Ok(off)
     }
 
     /// Fails unless mlemd has left, and cleanly.

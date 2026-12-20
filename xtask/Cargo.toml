@@ -13,7 +13,7 @@ clap.workspace = true
 image.workspace = true
 mlem-core.workspace = true
 mlem-vm-camera.workspace = true
-rustix = { workspace = true, features = ["termios"] }
+rustix = { workspace = true, features = ["process", "termios"] }
 
 [lints]
 workspace = true

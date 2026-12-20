@@ -83,7 +83,12 @@ version = 1
 [[boots]]                       # the last five, newest first
 theme = "default"
 waiting_ms = 4210               # spent on passphrases, left out of the timings
-targets = { "cryptsetup.target" = 812, "initrd-switch-root.target" = 1420, "sysinit.target" = 1980, "multi-user.target" = 3150 }
+end_ms = 3150                   # when Mlem was told to leave, less the waiting
+
+[boots.units]                   # when PID 1 started each, less the waiting before
+"systemd-udevd.service" = 210
+"sysroot.mount" = 1420
+"systemd-logind.service" = 2480
 
 [[outputs]]                     # seen at the last boots, to prepare pictures for
 connector = "eDP-1"
@@ -93,6 +98,20 @@ mode = [2560, 1600]
 `mlemd` keeps what it learns during a boot in `/run/mlem/boot.toml`, which survives the switch to the real root with `/run`. `mlem save` reads that, keeps the last five boots, and writes the file in one piece: into a temporary file, synced, then renamed. The next `mlem bundle` puts it into the initramfs. The initramfs is rebuilt only now and then, so the timings Mlem knows at boot may be some weeks old, which is good enough for a progress bar.
 
 A state file that cannot be read is treated as empty, and the theme is told that progress is not known.
+
+What M5 built:
+
+- **`mlemd` writes `/run/mlem/boot.toml` once**, when the boot ends: at `deactivate`, after its answer, or at `quit`. A boot in another phase, an update's, is not written. With it goes a copy of the bundle, `/run/mlem/bundle`, which the splash on the way down reads: the real root has no bundle of its own, and the initramfs's has gone by then. Both are written after `deactivate`'s answer; the copy of the VM's 159 KiB bundle takes under 1 ms *(VM)*.
+- **`mlem save`** adds that boot to the state, keeps the last five boots and eight outputs, writes the state into `.state.toml.new`, syncs it, renames it and syncs the folder, then deletes `boot.toml`, so that a boot is never counted twice. `--boot` and `--state` name other files, for tests. `mlem-save.service` runs it after `plymouth-quit-wait.service`, only if `boot.toml` is there.
+- **`mlem bundle`** puts the state into the bundle as `state.toml`, and says how many of its boots had the bundle's theme.
+- **Up to 1,024 units a boot** are kept. The VM's boot announces 40 before Mlem is told to leave *(VM)*.
+
+Planned and built differently:
+
+| Planned | Built | Why |
+| --- | --- | --- |
+| The times at which systemd reached each target | The times at which PID 1 announced each unit, in `[boots.units]` | PID 1 tells Plymouth's socket of services, mounts and swaps, never of targets, and Mlem has no other way to hear of them while it runs. After the boot, `systemctl show` would have them, but only for the real root's half |
+| `targets` as one inline table | A sub-table, `[boots.units]` | Eighty units on one line cannot be read |
 
 ## The control socket
 

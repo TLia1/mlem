@@ -149,6 +149,24 @@ The picture, from the firmware to the login screen.
 
 **Done when** those scenarios pass, and a reboot shows the theme's shutdown phase until the machine restarts.
 
+**Watch out**
+
+- PID 1 announces services, mounts and swaps on Plymouth's socket, never targets. Progress is measured by units, not by targets as first planned.
+- systemd hides its messages with an empty `M`, not with `m`, and sends `M` and `A` in one packet.
+- A FIDO2 token's "touch it" comes as a Plymouth message, not as a password request.
+- `systemd.unit=` is read only by the real root's systemd; the initramfs's reads `rd.systemd.unit=`. `update` boots into `system-update.target` this way.
+- A request that is already open does not take a passphrase that systemd keeps in its keyring meanwhile: two disks with the same passphrase, asking at once, both need it typed *(VM)*.
+- The `@` of `argv[0]` spares only root's processes from the final kill. The renderer is not root after its sandbox: `SurviveFinalKillSignal=yes` spares both.
+- An instance of a template unit goes into a slice of the template's own, which conflicts with `shutdown.target`. The instance was left out of the reboot without a word, until `Slice=system.slice` *(VM)*.
+- Ready at once is too soon at shutdown: the machine may stop before the fade has ended. Arch builds its shutdown initramfs at that moment, which hid this in the VM.
+- The surviving `mlemd` keeps the root busy at the very end: systemd-shutdown remounts it read-only and leaves the dm-crypt mapping open *(VM)*.
+- The kernel switches the outputs off just before it restarts the machine, and QEMU shows "Display output is not active." *(VM)*.
+- In the VM, `/share` is unmounted at shutdown: the splash on the way down runs from a copy in `/run` *(VM)*.
+- 1 s after the switch to the real root, PID 1 may still not answer `systemctl`: `switch-root` asks again until it does *(VM)*.
+- `mlemd` may not hold an absolute path, even in a log line: `cargo xtask lint` refuses it.
+- `token` came last, once `swtpm` was installed. The setup seals its disks with `systemd-cryptenroll` and names `/dev/tpmrm0`, since there is no udev to find it, and gives the PCR's value itself (`15:sha256=…`), so that no boot has to move a PCR.
+- The VM has no `/etc/crypttab`: the generator hands each scenario's to `systemd-cryptsetup-generator` through `SYSTEMD_CRYPTTAB`, in place of `luks.crypttab=no` on every other boot.
+
 ## M6 · Customisation
 
 1. `extends`, with the same rules as Catnip's `extends`.

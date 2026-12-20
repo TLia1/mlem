@@ -46,11 +46,57 @@ for path in /etc/mlem-vm/units/*.service; do
         continue
     fi
     sed 's|/usr/lib/mlem/|/share/mlem/|g; s|/usr/bin/mlem\b|/share/mlem/mlem|g' "$path" >"$normal/$unit"
-    for target in $(sed -n 's/^WantedBy=//p' "$path"); do
-        mkdir -p "$normal/$target.wants"
-        ln -sf "../$unit" "$normal/$target.wants/$unit"
-    done
+    case $unit in
+    # mlem-shutdown@.service, as `systemctl enable mlem-shutdown@reboot`
+    # and the others would have it: each instance wanted by its target. It
+    # starts when /share is being unmounted: its programs are in /run, as
+    # a package's are on /usr, which stays to the end.
+    *@.service)
+        sed -i 's|/share/mlem/|/run/mlem-vm/mlem/|g' "$normal/$unit"
+        for instance in reboot poweroff halt kexec; do
+            mkdir -p "$normal/$instance.target.wants"
+            ln -sf "../$unit" "$normal/$instance.target.wants/${unit%@.service}@$instance.service"
+        done
+        ;;
+    *)
+        for target in $(sed -n 's/^WantedBy=//p' "$path"); do
+            mkdir -p "$normal/$target.wants"
+            ln -sf "../$unit" "$normal/$target.wants/$unit"
+        done
+        ;;
+    esac
 done
+
+# The disks of two-disks and token: the scenario's own crypttab, read
+# by systemd's generator as /etc/crypttab would be. The VM has none.
+if [ -n "$scenario" ] && [ -e "/etc/mlem-vm/crypttab.$scenario" ]; then
+    SYSTEMD_CRYPTTAB="/etc/mlem-vm/crypttab.$scenario" \
+        /usr/lib/systemd/system-generators/systemd-cryptsetup-generator "$@"
+fi
+
+# The run's programs for the splash on the way down, copied from /share
+# into /run once /share is there, early: an update's boot never reaches
+# multi-user.target.
+cat >"$normal/mlem-vm-programs.service" <<UNIT
+[Unit]
+Description=The run's Mlem in /run, for the way down
+DefaultDependencies=no
+RequiresMountsFor=/share/mlem
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'mkdir -p /run/mlem-vm/mlem && cp /share/mlem/mlemd /share/mlem/mlem-renderer /run/mlem-vm/mlem/'
+UNIT
+mkdir -p "$normal/sysinit.target.wants"
+ln -sf ../mlem-vm-programs.service "$normal/sysinit.target.wants/mlem-vm-programs.service"
+
+# The splash on the way down says what it does on the serial port: the
+# journal, and the agent, are gone before the machine stops.
+mkdir -p "$normal/mlem-shutdown@.service.d"
+cat >"$normal/mlem-shutdown@.service.d/mlem-vm.conf" <<UNIT
+[Service]
+StandardError=file:/dev/ttyS0
+UNIT
 
 # A scenario says itself when Mlem is told to quit (tests/vm/scenarios,
 # release-quit).

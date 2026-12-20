@@ -2,7 +2,8 @@
 //! (docs/design/compatibility.md, "The `plymouth` command"). M1 writes
 //! `mlem bundle`; M2 adds the settings, `mlem check`, `mlem quit`,
 //! `mlem wait` and the `plymouth` name; M3 the bridge frame's pictures in
-//! the bundle and `mlem doctor`.
+//! the bundle and `mlem doctor`; M5 `mlem save`, and the state of earlier
+//! boots in the bundle.
 
 #![forbid(unsafe_code)]
 
@@ -10,6 +11,7 @@ mod bundle;
 mod doctor;
 mod handoff;
 mod plymouth;
+mod save;
 mod settings;
 
 use std::path::PathBuf;
@@ -65,6 +67,17 @@ enum Command {
         #[arg(long)]
         esp: Option<PathBuf>,
     },
+    /// Add the boot that mlemd left in /run/mlem to the state of earlier
+    /// boots, which progress is measured against: mlem-save.service runs
+    /// it after each boot. The next `mlem bundle` takes the state along.
+    Save {
+        /// The boot, as mlemd left it.
+        #[arg(long, default_value = save::BOOT)]
+        boot: PathBuf,
+        /// The state, which keeps the last five boots.
+        #[arg(long, default_value = save::STATE)]
+        state: PathBuf,
+    },
     /// Check what keeps the boot's picture whole and Mlem's place in it:
     /// the kernel's command line, its configuration, the UKIs on the ESP,
     /// and what Catnip and the firmware left this boot.
@@ -90,6 +103,7 @@ fn main() -> ExitCode {
         Command::Quit { retain_splash, after } => plymouth::quit(retain_splash, after),
         Command::Wait => plymouth::wait(),
         Command::Doctor { esp } => doctor::run(esp.as_deref()),
+        Command::Save { boot, state } => save::run(&boot, &state),
         Command::Bundle { root, out, catnipctl, esp } => {
             let made = bundle::make(&root, &bundle::Catnip { catnipctl, esp });
             for note in &made.notes {

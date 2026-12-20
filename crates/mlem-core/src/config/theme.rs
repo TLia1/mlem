@@ -52,6 +52,10 @@ pub struct ThemeFile {
     pub extends: Option<String>,
     /// What it draws. The default theme draws the others.
     pub phases: Vec<Phase>,
+    /// It draws the details view itself, with `Details`, when `Mlem.details`
+    /// is true. Else Mlem draws it in the theme's place, in the colours of
+    /// its options `details-background`, `details-text` and `details-accent`.
+    pub own_details: bool,
     /// Options that are set unless `mlem.toml` sets them, by the names the
     /// `.slint` file gives them.
     pub defaults: BTreeMap<String, Loose>,
@@ -125,6 +129,7 @@ impl Default for ThemeFile {
             entry: "theme.slint".to_owned(),
             extends: None,
             phases: vec![Phase::Boot, Phase::Shutdown, Phase::Reboot, Phase::Update, Phase::FirmwareUpdate],
+            own_details: false,
             defaults: BTreeMap::new(),
             images: BTreeMap::new(),
             sequences: BTreeMap::new(),
@@ -164,6 +169,7 @@ impl ThemeFile {
                 s.read("entry", &mut theme.entry);
                 s.read("extends", &mut theme.extends);
                 s.read("phases", &mut theme.phases);
+                s.read("own_details", &mut theme.own_details);
             });
             root.entries("defaults", |_, name, value| {
                 theme.defaults.insert(normalised(name.get_ref()), Loose::read(value)?);

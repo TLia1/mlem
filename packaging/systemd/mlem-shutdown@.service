@@ -1,0 +1,36 @@
+# The splash on the way down (docs/design/handoff.md, "On the way down"),
+# one instance for each of reboot, poweroff, halt and kexec: started once
+# the display manager has stopped, it shows the theme's phase until the
+# kernel stops the machine. If a mlemd is still there, as during an offline
+# update, that one is told the phase instead, and this one ends.
+[Unit]
+Description=Mlem splash for %i
+DefaultDependencies=no
+ConditionKernelCommandLine=!mlem.enable=0
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionKernelCommandLine=!nosplash
+ConditionVirtualization=!container
+# What stops first, whatever the direction: the display manager lets go of
+# the cards, and a getty of the VT.
+After=display-manager.service getty@tty1.service mlem.service systemd-user-sessions.service
+Before=systemd-%i.service
+# Neither it nor the renderer gets the last SIGTERM and SIGKILL (systemd
+# 255 and later): the theme stays on screen until the machine stops.
+SurviveFinalKillSignal=yes
+
+[Service]
+# Not the slice of the template's own, system-mlem\x2dshutdown.slice,
+# which systemd makes with its defaults: that conflicts with
+# shutdown.target, and the instance would never start at shutdown.
+Slice=system.slice
+Type=notify
+# argv[0] "@mlemd", as mlem.service's: spared on systemd before 255 too,
+# though its renderer is not.
+ExecStart=@/usr/lib/mlem/mlemd @mlemd --phase=%i
+# After a crash, the console comes back, with systemd's messages on it.
+ExecStopPost=/usr/lib/mlem/mlemd restore-console
+KillMode=mixed
+SendSIGKILL=no
+
+[Install]
+WantedBy=%i.target

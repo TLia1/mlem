@@ -9,7 +9,8 @@
 //! M2 adds Plymouth's protocol and its command; M3 the bridge frame, with
 //! Catnip's variable, the firmware's logo and the handoff record. M4 the
 //! messages to and from the renderer, `theme.toml`, and the renderer's
-//! place in the state machine.
+//! place in the state machine. M5 the state of earlier boots and the
+//! progress made from it, the kernel's log, and the phases.
 
 #![forbid(unsafe_code)]
 
@@ -18,13 +19,16 @@ pub mod bundle;
 pub mod config;
 pub mod env_file;
 pub mod handoff;
+pub mod kmsg;
 pub mod picture;
 pub mod plain;
 pub mod plymouth;
+pub mod progress;
 pub mod renderer;
 pub mod secret;
 pub mod sha256;
 pub mod splash;
+pub mod state;
 pub mod sysrq;
 pub mod uevent;
 

@@ -10,10 +10,12 @@ ConditionKernelCommandLine=!nosplash
 ConditionVirtualization=!container
 # Ready before anybody asks: a console prompt then writes to a VT that shows nothing.
 Before=systemd-ask-password-console.service cryptsetup-pre.target sysinit.target
-Conflicts=shutdown.target
-Before=shutdown.target
 # Not stopped when the initramfs isolates initrd-switch-root.target.
 IgnoreOnIsolate=yes
+# Nor at shutdown: an offline update's splash stays until the machine
+# restarts, and mlem-shutdown@.service tells it the phase. Neither it nor
+# the renderer gets the last SIGTERM and SIGKILL (systemd 255 and later).
+SurviveFinalKillSignal=yes
 
 [Service]
 Type=notify

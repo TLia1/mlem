@@ -169,9 +169,9 @@ impl Rect {
 }
 
 /// What the theme may know: `@mlem`'s `Mlem` global (docs/design/themes.md,
-/// "The @mlem interface"). M4 fills the prompt, the messages and the
-/// phase; progress, status lines, the details view and the farewell come
-/// with M5, and the previewer plays all of it.
+/// "The @mlem interface"). M4 filled the prompt and the messages; M5 the
+/// phase, progress, the status, the details view and an update's progress.
+/// The farewell (`leaving`) and `snapshot` are not used yet.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct View {
     pub phase: Phase,
@@ -258,6 +258,13 @@ impl OsRelease {
 /// typed, and is only used for a question whose answer may be shown.
 pub fn view(view: &splash::View, shown: &str) -> View {
     View {
+        phase: view.phase,
+        progress: view.progress.unwrap_or_default(),
+        progress_known: view.progress.is_some(),
+        status: view.status.clone(),
+        details: view.details,
+        log: view.log.clone(),
+        update_progress: view.update_progress,
         messages: view.messages.clone(),
         prompt: view.prompt.as_ref().map(|prompt| Prompt {
             kind: match prompt.kind {
@@ -265,6 +272,7 @@ pub fn view(view: &splash::View, shown: &str) -> View {
                 Kind::RecoveryKey => PromptKind::RecoveryKey,
                 Kind::Pin => PromptKind::Pin,
                 Kind::Question => PromptKind::Question,
+                Kind::Touch => PromptKind::Touch,
             },
             message: prompt.message.clone(),
             target: prompt.target.clone().unwrap_or_default(),
@@ -277,7 +285,8 @@ pub fn view(view: &splash::View, shown: &str) -> View {
             expires_at_ms: prompt.not_after.map(|Time(at)| at.as_millis() as u64),
             waiting: prompt.waiting,
         }),
-        ..View::default()
+        snapshot: false,
+        leaving: false,
     }
 }
 

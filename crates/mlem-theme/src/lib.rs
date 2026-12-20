@@ -33,7 +33,7 @@ pub use fonts::Fonts;
 pub use images::Images;
 pub use options::Described;
 pub use pixels::{Frame, Xrgb};
-pub use source::{COMPONENT, Source, installed};
+pub use source::{COMPONENT, DETAILS_NAME, Source, installed};
 pub use window::Windows;
 
 use options::Refused;
@@ -43,6 +43,10 @@ const GLOBAL: &str = "Mlem";
 
 /// Where the options that `mlem.toml` gives are said to be.
 const CONFIG: &str = "mlem.toml";
+
+/// The options of the details view that Mlem draws (`ui/details.slint`):
+/// a theme may set them without having them.
+pub const DETAILS_OPTIONS: [&str; 3] = ["details-background", "details-text", "details-accent"];
 
 /// A theme, ready to be shown on any number of outputs.
 pub struct Theme {
@@ -113,6 +117,16 @@ impl Theme {
         &self.source
     }
 
+    /// What it sets of [`DETAILS_OPTIONS`], for the details view.
+    pub fn details_options(&self) -> BTreeMap<String, Loose> {
+        let wanted = |name: &&String| DETAILS_OPTIONS.contains(&name.as_str());
+        self.options
+            .iter()
+            .filter(|(name, _)| wanted(name))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    }
+
     /// What is wrong with it. Which options do not fit is only known when it
     /// has been shown.
     pub fn problems(&self) -> Vec<Problem> {
@@ -160,7 +174,7 @@ impl Theme {
         };
         let shown = None;
         let frame = Frame::new(monitor.width, monitor.height);
-        Ok(Screen { window, instance, windows: windows.clone(), monitor, frame, entry, shown })
+        Ok(Screen { window, instance, windows: windows.clone(), monitor, frame, entry, shown, whole: false })
     }
 
     /// Every option it has, with what it is set to.
@@ -192,7 +206,13 @@ impl Theme {
         let file = self.source.file();
         // Without those that do not fit.
         let mut used = self.options.clone();
+        let has = |name: &str| self.definition.properties().any(|(property, _)| property == name);
         for (name, value) in &self.options {
+            // Meant for the details view, which this theme leaves to Mlem.
+            if DETAILS_OPTIONS.contains(&name.as_str()) && !has(name) {
+                used.remove(name);
+                continue;
+            }
             // It is made from another one, and that may say so.
             let recipe = file.images.get(name).filter(|recipe| recipe.from.is_none());
             let mut fits = |value: &Loose, from_config: bool| {
@@ -322,6 +342,8 @@ pub struct Screen {
     entry: Entry,
     /// What it shows, and the prompt as it was set.
     shown: Option<(View, Value)>,
+    /// Its next frame is copied whole: another screen was shown meanwhile.
+    whole: bool,
 }
 
 impl Screen {
@@ -367,6 +389,18 @@ impl Screen {
     pub fn skip_entry(&mut self) {
         self.windows.go();
         self.entry = Entry::Going(Plan::Own(Duration::ZERO), self.windows.now());
+    }
+
+    /// Its next frame goes whole to the output, even if nothing of it
+    /// changed: the output showed something else, such as the details view.
+    pub fn show_whole(&mut self) {
+        self.whole = true;
+        self.window.request_redraw();
+    }
+
+    /// Its entry has begun, and its last frame is not drawn yet.
+    pub fn is_entering(&self) -> bool {
+        matches!(self.entry, Entry::Going(..))
     }
 
     pub fn has_entered(&self) -> bool {
@@ -421,6 +455,10 @@ impl Screen {
                 pixels::copy(&self.frame, target, stride, &damage);
                 let next = Entry::Going(Plan::Own(length), began);
                 (Some(Drawn { damage, entering: true }).filter(|drawn| !drawn.damage.is_empty()), next)
+            }
+            Entry::Done if std::mem::take(&mut self.whole) => {
+                pixels::copy(&self.frame, target, stride, &[whole]);
+                (Some(Drawn { damage: vec![whole], entering: false }), Entry::Done)
             }
             Entry::Done => {
                 pixels::copy(&self.frame, target, stride, &damage);
@@ -555,6 +593,33 @@ mod tests {
         // The prompt is one property, so all of the card is drawn again.
         let area: u32 = drawn.damage.iter().map(|rect| rect.width * rect.height).sum();
         assert!(area < MONITOR.width * MONITOR.height * 6 / 10, "{:?}", drawn.damage);
+    }
+
+    #[test]
+    fn the_details_view_shows_the_log_in_the_theme_s_colours() {
+        let windows = windows();
+        let given = BTreeMap::from([("details-background".to_owned(), Loose::Text("#102030".into()))]);
+        // The default theme has no such option, and says nothing about it.
+        let theme = Theme::load(Source::built_in(), &given, OsRelease::default()).unwrap();
+        let _ = Output::new(&theme, &windows, bridge([0, 0, 0]));
+        assert_eq!(theme.problems(), []);
+        let details = Theme::load(Source::details(), &theme.details_options(), OsRelease::default()).unwrap();
+        let mut output = Output::new(&details, &windows, bridge([0, 0, 0]));
+        let view = View { details: true, log: vec!["[    1.000000] Linux version 7.3.9".into()], ..prompt(3) };
+        output.screen.update(&view, Duration::ZERO);
+        output.screen.skip_entry();
+        windows.stop_time(Duration::ZERO);
+        assert!(!output.draw().unwrap().entering);
+        assert!(output.count([0x10, 0x20, 0x30]) > 640 * 400 / 2, "its background");
+        assert!(output.count(text()) > 40, "the log and the prompt");
+        assert_eq!(details.problems(), []);
+        // Shown again after another look: whole, though nothing changed.
+        windows.stop_time(Duration::from_millis(500));
+        assert_eq!(output.draw(), None);
+        output.screen.show_whole();
+        let drawn = output.draw().unwrap();
+        assert_eq!(drawn.damage, [Rect { x: 0, y: 0, width: 640, height: 400 }]);
+        assert_eq!(output.draw(), None, "once");
     }
 
     #[test]

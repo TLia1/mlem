@@ -7,7 +7,8 @@
 //! character, and a line under it for a wrong passphrase, Caps Lock, or the
 //! check. The prompt goes below the bridge frame's picture if it would
 //! cover it, and the picture is left out if there is no room. Plymouth's
-//! messages at the bottom.
+//! messages at the bottom. A token that waits to be touched has its
+//! message and no field (M5).
 
 use fontdue::{Font, FontSettings};
 use mlem_core::ask::Kind;
@@ -159,6 +160,10 @@ impl Plain {
             self.text_centred(frame, label, body_size, label_y, width, DIM);
         }
 
+        // Nothing is typed for a token: its message is all there is.
+        if prompt.kind == Kind::Touch {
+            return;
+        }
         frame.outline(field_x, field_y, field_width, field_height, (BORDER * scale).max(1.0), DIM);
         let inner_x = field_x + 16.0 * scale;
         let middle = field_y + field_height / 2.0;
@@ -299,7 +304,7 @@ fn label(prompt: &PromptView) -> &'static str {
         Kind::Passphrase => "Passphrase",
         Kind::RecoveryKey => "Recovery key",
         Kind::Pin => "PIN",
-        Kind::Question => "",
+        Kind::Question | Kind::Touch => "",
     }
 }
 
@@ -309,6 +314,7 @@ fn noun(kind: Kind) -> &'static str {
         Kind::RecoveryKey => "recovery key",
         Kind::Pin => "PIN",
         Kind::Question => "answer",
+        Kind::Touch => "token",
     }
 }
 
@@ -392,7 +398,7 @@ mod tests {
                 not_after: None,
                 waiting: 1,
             }),
-            messages: Vec::new(),
+            ..View::default()
         }
     }
 
@@ -484,7 +490,7 @@ mod tests {
     fn messages_at_the_bottom() {
         let (width, height) = (1024, 768);
         let pitch = width as usize * 4 + 64;
-        let view = View { prompt: None, messages: vec!["Touch the token".to_owned()] };
+        let view = View { messages: vec!["Touch the token".to_owned()], ..View::default() };
         let frame = paint(width, height, &view);
         let rows_with_text: Vec<usize> = frame
             .chunks(pitch)

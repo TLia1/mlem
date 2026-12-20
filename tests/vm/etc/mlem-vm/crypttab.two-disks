@@ -1,0 +1,7 @@
+# The disks of the scenario two-disks (xtask/src/setup.rs, MORE_DISKS),
+# opened in the real root, after the switch. The VM's generator gives this
+# crypttab to systemd-cryptsetup-generator when the command line names the
+# scenario; every other boot has no crypttab, and no such disks.
+same    UUID=6d6c656d-766d-4000-8000-000073616d65  none  luks
+second  UUID=6d6c656d-766d-4000-8000-00007365636f  none  luks
+third   UUID=6d6c656d-766d-4000-8000-000074686972  none  luks

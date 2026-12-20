@@ -12,6 +12,12 @@
 //! `mlemd restore-console` is the unit's `ExecStopPost=`: after a crash or
 //! a kill, it gives the console back (docs/design/robustness.md).
 //!
+//! `mlemd --phase=reboot` (or `poweroff`, `halt`, `kexec`) is
+//! `mlem-shutdown@.service`'s: the splash on the way down, until the
+//! kernel stops the machine (docs/design/handoff.md, "On the way down").
+//! If a `mlemd` is still there, as during an offline update, that one is
+//! told instead.
+//!
 //! Called `plymouth`, it is Plymouth's command, for the initramfs
 //! ([`plymouth::command`]).
 
@@ -19,6 +25,7 @@
 
 mod agent;
 mod bridge;
+mod kept;
 mod keyboards;
 mod keys;
 mod log;
@@ -30,16 +37,22 @@ mod renderer;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::c_int;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use mlem_core::bundle::{self, Index};
 use mlem_core::config::Config;
 use mlem_core::handoff::record::Output as RecordedOutput;
+use mlem_core::plymouth::Mode;
+use mlem_core::progress::Estimate;
+use mlem_core::renderer::Phase;
 use mlem_core::secret::Passphrase;
+use mlem_core::state::{Seen, State};
 use mlem_core::uevent::{Change, Device, Uevent};
 use mlem_core::{Action, Edit, Event, Locks, OutputId, SecretEdit, Splash, Time, View};
+use mlem_sys::dir::Access;
 use mlem_sys::input::KeyState;
 use mlem_sys::notify::Notifier;
 use mlem_sys::poller::Poller;
@@ -73,6 +86,7 @@ const SIGNALS: u64 = 1;
 const UEVENTS: u64 = 2;
 const AGENT: u64 = 3;
 const PLYMOUTH: u64 = 4;
+const KMSG: u64 = 7;
 /// Cards and keyboards are numbered from here.
 const DEVICES: u64 = 16;
 
@@ -87,25 +101,62 @@ fn main() -> ExitCode {
         return plymouth::command(&args[1..]);
     }
     match args.get(1).map(String::as_str) {
-        None => match Daemon::start() {
-            Ok(mut daemon) => {
-                let result = daemon.run();
-                if let Err(e) = &result {
-                    error!("{e}");
-                    // As SIGTERM would: wipe, let go, give the console back.
-                    daemon.feed(Event::Terminate);
-                }
-                if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
-            }
-            Err(e) => {
-                error!("cannot start: {e}");
-                ExitCode::FAILURE
+        None => daemon(Phase::Boot),
+        Some("restore-console") => restore_console(),
+        Some(other) => match other.strip_prefix("--phase=").and_then(shutdown_phase) {
+            Some((phase, mode)) => shutdown(phase, &mode),
+            None => {
+                error!(
+                    "there is no command {other:?}: mlemd takes none, restore-console, or --phase=reboot, poweroff, halt or kexec"
+                );
+                ExitCode::from(2)
             }
         },
-        Some("restore-console") => restore_console(),
-        Some(other) => {
-            error!("there is no command {other:?}: mlemd takes none, or restore-console");
-            ExitCode::from(2)
+    }
+}
+
+/// The phase and Plymouth's mode for `--phase=`, named as systemd's
+/// targets are.
+fn shutdown_phase(name: &str) -> Option<(Phase, Mode)> {
+    match name {
+        "reboot" | "kexec" => Some((Phase::Reboot, Mode::Reboot)),
+        "poweroff" | "halt" => Some((Phase::Shutdown, Mode::Shutdown)),
+        _ => None,
+    }
+}
+
+/// At reboot or power-off: the `mlemd` that is still there, if any, is
+/// told; else this one shows the splash.
+fn shutdown(phase: Phase, mode: &Mode) -> ExitCode {
+    match plymouth::forward(mode) {
+        Ok(true) => {
+            info!("another mlemd shows the splash: it is told {}", mode.name());
+            if let Err(e) = Notifier::from_environment().and_then(|notifier| notifier.ready()) {
+                warning!("cannot tell systemd: {e}");
+            }
+            return ExitCode::SUCCESS;
+        }
+        Ok(false) => {}
+        Err(e) => warning!("Plymouth's socket: {e}"),
+    }
+    daemon(phase)
+}
+
+fn daemon(phase: Phase) -> ExitCode {
+    match Daemon::start(phase) {
+        Ok(Some(mut daemon)) => {
+            let result = daemon.run();
+            if let Err(e) = &result {
+                error!("{e}");
+                // As SIGTERM would: wipe, let go, give the console back.
+                daemon.feed(Event::Terminate);
+            }
+            if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+        Ok(None) => ExitCode::SUCCESS,
+        Err(e) => {
+            error!("cannot start: {e}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -161,6 +212,10 @@ struct Daemon {
     views: Vec<(OutputId, View)>,
     /// The theme, if there is one.
     renderer: Option<Renderer>,
+    /// The kernel's log, for the details view: only with a theme.
+    kmsg: Option<File>,
+    /// The bundle, for its copy at the end of the boot.
+    bundle: Option<File>,
     /// The outputs that show the renderer's frames.
     themed: BTreeSet<OutputId>,
     /// `[handoff] record`.
@@ -193,7 +248,8 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn start() -> io::Result<Self> {
+    /// None if there is nothing to do: the splash at shutdown is off.
+    fn start(phase: Phase) -> io::Result<Option<Self>> {
         let started = clock::monotonic();
         // Never in a core dump (docs/design/unlocking.md, "The secret").
         memory::not_dumpable()?;
@@ -213,7 +269,12 @@ impl Daemon {
         if let Err(e) = memory::lock(secret.memory()) {
             warning!("cannot lock the passphrase's buffer in memory: {e}");
         }
-        let (keymap, config, pictures, bundle_file) = read_bundle();
+        let (keymap, config, pictures, bundle_file, state) = read_bundle(&run);
+        if phase != Phase::Boot && !config.shutdown.enable {
+            info!("[shutdown] enable is false: no splash on the way down");
+            notifier.ready()?;
+            return Ok(None);
+        }
         let keys = Keys::new(keymap);
         let handoff = Handoff::read(&sys, pictures, &config);
         let mut outputs = Outputs::default();
@@ -237,7 +298,31 @@ impl Daemon {
                 None
             }
         };
-        let renderer = Renderer::new(&config, &command_line, bundle_file, &dev);
+        let bundle = bundle_file.as_ref().and_then(|file| file.try_clone().ok());
+        let renderer = Renderer::new(&config, &command_line, bundle_file, &dev, phase);
+        // The theme's earlier boots (docs/design/themes.md, "Progress").
+        let theme = renderer.as_ref().map_or(mlem_core::config::theme::PLAIN, Renderer::theme).to_owned();
+        let state = state.and_then(|text| match State::read(&text) {
+            Ok(state) => Some(state),
+            Err(e) => {
+                warning!("bundle: state.toml is not used: {e}");
+                None
+            }
+        });
+        let estimate = state.and_then(|state| Estimate::new(&state.boots, &theme));
+        info!("progress {}", if estimate.is_some() { "is known from earlier boots" } else { "is not known" });
+        let mut splash = if renderer.is_some() { Splash::with_theme() } else { Splash::new() };
+        splash = splash.with_progress(&theme, estimate).in_phase(phase);
+        if config.splash.details || command_line.split_whitespace().any(|word| word == "mlem.details=1") {
+            splash = splash.showing_details();
+        }
+        let kmsg = renderer.as_ref().and_then(|_| match dev.file("kmsg", Access::Read) {
+            Ok(file) => Some(file),
+            Err(e) => {
+                warning!("the details view has no kernel log: {e}");
+                None
+            }
+        });
         let poller = Poller::new()?;
         poller.add(&signals, SIGNALS)?;
         poller.add(&uevents, UEVENTS)?;
@@ -245,9 +330,12 @@ impl Daemon {
         if let Some(listener) = &plymouth.listener {
             poller.add(listener, PLYMOUTH)?;
         }
+        if let Some(kmsg) = &kmsg {
+            poller.add(kmsg, KMSG)?;
+        }
         let now = clock::monotonic();
         let watchdog = notifier.watchdog_every().map(|every| (now + every, every));
-        Ok(Self {
+        Ok(Some(Self {
             dev,
             proc,
             run,
@@ -266,8 +354,10 @@ impl Daemon {
             plain: Plain::with(&config),
             handoff,
             views: Vec::new(),
-            splash: if renderer.is_some() { Splash::with_theme() } else { Splash::new() },
+            splash,
             renderer,
+            kmsg,
+            bundle,
             themed: BTreeSet::new(),
             record: config.handoff.record,
             recorded: false,
@@ -284,13 +374,14 @@ impl Daemon {
             askers: Vec::new(),
             next_token: DEVICES,
             exit: false,
-        })
+        }))
     }
 
     fn run(&mut self) -> io::Result<()> {
         info!("started on tty{}", self.vt.as_ref().map_or(0, Vt::number));
         // What is there already; uevents bring the rest.
         self.scan_devices();
+        self.read_kmsg();
         let requests = self.agent.scan();
         for event in requests {
             self.request(event);
@@ -375,6 +466,7 @@ impl Daemon {
                 }
             }
             PLYMOUTH => self.plymouth.accept(&self.poller, &mut self.next_token),
+            KMSG => self.read_kmsg(),
             renderer::SOCKET | renderer::PROCESS => {
                 let Some(renderer) = &mut self.renderer else { return Ok(()) };
                 let heard =
@@ -401,6 +493,41 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// The kernel's messages since the last read, for the details view: at
+    /// the start, the whole boot's, of which the view keeps the last lines.
+    fn read_kmsg(&mut self) {
+        let Some(kmsg) = &mut self.kmsg else { return };
+        let mut lines = VecDeque::new();
+        let mut buffer = [0; 8192];
+        loop {
+            match kmsg.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(length) => {
+                    if let Some(record) = mlem_core::kmsg::parse(&buffer[..length]).filter(|record| record.is_shown()) {
+                        if lines.len() == mlem_core::splash::LOG_LINES {
+                            lines.pop_front();
+                        }
+                        lines.push_back(record.line());
+                    }
+                }
+                // Overwritten before it was read: the next one comes.
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    warning!("the kernel's log: {e}");
+                    if let Some(kmsg) = self.kmsg.take() {
+                        let _ = self.poller.remove(&kmsg);
+                    }
+                    break;
+                }
+            }
+        }
+        if !lines.is_empty() {
+            self.feed(Event::Logged(lines.into()));
+        }
     }
 
     /// What the renderer said, for the state machine.
@@ -849,10 +976,34 @@ impl Daemon {
                     renderer.shown(output);
                 }
             }
+            Action::Save(boot) => self.save(boot),
             Action::Exit => {
                 self.forget_record();
                 let _ = self.notifier.stopping();
                 self.exit = true;
+            }
+        }
+    }
+
+    /// The end of the boot: what it was like, for `mlem save`, and the
+    /// bundle, for the splash at shutdown.
+    fn save(&mut self, boot: mlem_core::state::Boot) {
+        let started = clock::monotonic();
+        let outputs = self.outputs.shown().into_iter().map(|(_, connector, mode)| Seen { connector, mode }).collect();
+        let (units, end_ms, waiting_ms) = (boot.units.len(), boot.end_ms, boot.waiting_ms);
+        match kept::write_boot(&self.run, &State { boots: vec![boot], outputs }) {
+            Ok(()) => {
+                info!("the boot took {end_ms} ms without {waiting_ms} ms of waiting, {units} units: in /run/mlem")
+            }
+            Err(e) => warning!("boot.toml: {e}"),
+        }
+        if let Some(bundle) = &self.bundle {
+            match kept::keep_bundle(&self.run, bundle, BUNDLE_LIMIT) {
+                Ok(bytes) => {
+                    let after = clock::monotonic().saturating_sub(started);
+                    info!("the bundle, {} KiB, is kept for the shutdown, in {} ms", bytes >> 10, after.as_millis());
+                }
+                Err(e) => warning!("the bundle cannot be kept for the shutdown: {e}"),
             }
         }
     }
@@ -1003,30 +1154,40 @@ fn described(event: &Event) -> String {
 /// The bundle's pictures for the bridge frame, each by the SHA-256 of its file.
 type Pictures = Vec<([u8; 32], Vec<u8>)>;
 
-/// The keymap, the Compose table, the settings and the pictures from the
-/// bundle. Without a bundle, or with a broken one, the keyboard is a US
-/// one, and every setting has its default.
-fn read_bundle() -> (Keymap, Config, Pictures, Option<std::fs::File>) {
-    let read = std::fs::File::open(BUNDLE)
-        .and_then(|file| mlem_sys::dir::read_at_most(&file, BUNDLE_LIMIT as usize).map(|bytes| (file, bytes)));
-    let (file, bytes) = match read {
+/// The keymap, the Compose table, the settings, the pictures and the
+/// state of earlier boots from the bundle: the initramfs's, or, in the real
+/// root, the copy the boot left in `/run/mlem`. Without a bundle, or with a
+/// broken one, the keyboard is a US one, and every setting has its default.
+fn read_bundle(run: &Dir) -> (Keymap, Config, Pictures, Option<File>, Option<String>) {
+    let kept = format!("{}/{}", kept::FOLDER, kept::BUNDLE);
+    let read = File::open(BUNDLE)
+        .map(|file| (file, BUNDLE.to_owned()))
+        .or_else(|e| match run.file(&kept, Access::Read) {
+            Ok(file) => Ok((file, format!("{kept} in /run"))),
+            Err(_) => Err(e),
+        })
+        .and_then(|(file, path)| {
+            mlem_sys::dir::read_at_most(&file, BUNDLE_LIMIT as usize).map(|bytes| (file, bytes, path))
+        });
+    let none = || (Keymap::default(), Config::default(), Vec::new(), None, None);
+    let (file, bytes, path) = match read {
         Ok(read) => read,
         Err(e) => {
             warning!("no bundle at {BUNDLE}: {e}");
-            return (Keymap::default(), Config::default(), Vec::new(), None);
+            return none();
         }
     };
     let index = match Index::parse(&bytes, bytes.len() as u64) {
         Ok(index) => index,
         Err(problem) => {
-            warning!("the bundle at {BUNDLE} is not used: {problem}");
-            return (Keymap::default(), Config::default(), Vec::new(), None);
+            warning!("the bundle at {path} is not used: {problem}");
+            return none();
         }
     };
     let entry =
         |name: &str| index.get(name).map(|entry| bytes[entry.offset as usize..][..entry.length as usize].to_vec());
     let text = |name: &str| entry(name).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-    info!("bundle: {} entries", index.entries.len());
+    info!("bundle: {} entries, from {path}", index.entries.len());
     // `mlem bundle` checked them: a problem here is a bundle of another version.
     let mut config = Config::default();
     if let Some(settings) = text(bundle::names::SETTINGS) {
@@ -1048,6 +1209,7 @@ fn read_bundle() -> (Keymap, Config, Pictures, Option<std::fs::File>) {
             Some((sha, bytes[entry.offset as usize..][..entry.length as usize].to_vec()))
         })
         .collect();
+    let state = text(bundle::names::STATE);
     // Kept open for the renderer, which unpacks its theme from it.
-    (keymap, config, pictures, Some(file))
+    (keymap, config, pictures, Some(file), state)
 }

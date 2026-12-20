@@ -11,8 +11,9 @@ use std::io;
 use mlem_core::handoff::record::{self, Output};
 use mlem_sys::Dir;
 
-/// In `/run`.
-const FOLDER: &str = "mlem";
+// In `/run`, beside what the end of the boot leaves there.
+use crate::kept::FOLDER;
+
 const WRITING: &str = "handoff.toml.new";
 
 /// Writes the record for `outputs`, each with its number and its last
@@ -40,7 +41,8 @@ pub fn write(run: &Dir, outputs: Vec<(Output, u32, Vec<u8>)>) -> io::Result<usiz
     Ok(written)
 }
 
-/// Deletes the record and its frames, and the folder if nothing else is in it.
+/// Deletes the record and its frames, and the folder if nothing else is
+/// in it: after the boot, `boot.toml` and the bundle's copy are.
 pub fn remove(run: &Dir) -> io::Result<()> {
     let folder = match run.dir(FOLDER) {
         Ok(folder) => folder,

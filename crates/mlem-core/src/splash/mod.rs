@@ -8,16 +8,25 @@
 //! (docs/design/compatibility.md, "The socket"). M3 adds outputs that show
 //! nothing, which are given the bridge frame (docs/design/handoff.md). M4
 //! adds the renderer: which output shows its frames, and when the plain
-//! look takes over (docs/design/robustness.md).
+//! look takes over (docs/design/robustness.md). M5 adds the rest of what a
+//! theme shows: the phase, progress against the earlier boots, the status,
+//! the details view with the kernel's log, and a token that waits to be
+//! touched; and the end of the boot, which `mlemd` writes down for the
+//! next ones ([`Action::Save`]).
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::ask::{Kind, Request};
-use crate::plymouth;
+use crate::kmsg;
+use crate::plymouth::{self, Mode};
+use crate::progress::{Estimate, Progress};
+use crate::renderer::Phase;
 use crate::secret::MAX_CHARS;
+use crate::state::{Boot, MAX_UNITS};
 
 /// `CLOCK_MONOTONIC`, as systemd's `NotAfter=` has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -59,6 +68,30 @@ pub const CHECKING: Duration = Duration::from_secs(3);
 /// before it shows what the renderer would: about what Slint takes to load
 /// a theme in the initramfs.
 pub const RENDERER_WAIT: Duration = Duration::from_millis(300);
+
+/// How often a theme is told how far the boot has come. Themes animate
+/// between two values themselves, if they like.
+pub const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// Progress goes to the theme in steps of a thousandth: a smaller step
+/// would change no pixel of a bar, and cost a frame.
+pub const PROGRESS_STEPS: f32 = 1000.0;
+
+/// How many lines the details view keeps, the newest last.
+pub const LOG_LINES: usize = 100;
+
+/// At shutdown, systemd restarts the machine once Mlem says it is ready:
+/// Mlem says so when the theme's own frame is on its way to the screen,
+/// after its entry, or after this, whichever comes first
+/// (docs/design/handoff.md, "On the way down"). At boot it says so at once.
+pub const LATE_READY: Duration = Duration::from_secs(1);
+
+/// What systemd 262's libfido2-util sends as a Plymouth message when a
+/// FIDO2 token waits to be touched (`src/shared/libfido2-util.c`). They are
+/// shown as a prompt of [`Kind::Touch`]. Translated, they are other words,
+/// and stay messages.
+pub const TOUCH_MESSAGES: [&str; 2] =
+    ["Please confirm presence on security token to unlock.", "Please verify user on security token to unlock."];
 
 /// What happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +139,8 @@ pub enum Event {
     Exited {
         pid: u32,
     },
+    /// Lines for the details view: the kernel's log, each as `dmesg` shows it.
+    Logged(Vec<String>),
     CtrlAltDelete,
     /// `SIGTERM`: leave, and give the console back.
     Terminate,
@@ -135,7 +170,8 @@ pub enum Edit {
     Clear,
     /// Enter.
     Submit,
-    /// Esc: clears the field while a prompt is open.
+    /// Esc: clears the field if something is typed; else shows the details
+    /// view, or hides it again.
     Escape,
 }
 
@@ -148,7 +184,7 @@ pub struct Locks {
 }
 
 /// What to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Tell systemd that the service has started (`READY=1`).
     Ready,
@@ -213,6 +249,10 @@ pub enum Action {
     Shown {
         output: OutputId,
     },
+    /// The boot is over: the display manager has taken over, or Mlem was
+    /// told to quit. Write it down for `mlem save` (docs/design/configuration.md,
+    /// "State"). Once at most, and only in the boot's phase.
+    Save(Boot),
     Exit,
 }
 
@@ -240,17 +280,36 @@ pub enum SecretEdit {
 /// What the screen shows. There is no field for what was typed, only for
 /// how much: that is the rule that keeps the passphrase off the screen and,
 /// from M4 on, out of the renderer (docs/design/architecture.md, "Messages").
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// The plain look draws the prompt and the messages ([`View::plain`]); a
+/// theme gets all of it.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     pub prompt: Option<PromptView>,
     /// Plymouth's messages, the oldest first.
     pub messages: Vec<String>,
+    pub phase: Phase,
+    /// From 0 to 1; None when it is not known.
+    pub progress: Option<f32>,
+    /// The unit that started last, as systemd names it.
+    pub status: String,
+    /// The details view is shown.
+    pub details: bool,
+    /// Its lines, the newest last: only while it is shown.
+    pub log: Vec<String>,
+    /// An offline update's, from 0 to 1.
+    pub update_progress: f32,
 }
 
 impl View {
     /// Nothing to show: the screen may keep what it has.
     pub fn is_empty(&self) -> bool {
         self.prompt.is_none() && self.messages.is_empty()
+    }
+
+    /// What the plain look draws of it.
+    pub fn plain(&self) -> Self {
+        Self { prompt: self.prompt.clone(), messages: self.messages.clone(), ..Self::default() }
     }
 }
 
@@ -390,6 +449,11 @@ struct Checking {
 #[derive(Debug)]
 pub struct Splash {
     started: bool,
+    /// Until when systemd is not yet told that Mlem is ready: at shutdown,
+    /// while the theme comes in.
+    ready_due: Option<Time>,
+    /// The theme's own frame, after its entry, has gone to an output.
+    theme_shown: bool,
     display: Display,
     outputs: Vec<Output>,
     /// Open requests, the oldest first: it is the one shown.
@@ -411,6 +475,30 @@ pub struct Splash {
     renderer: Renderer,
     /// What the renderer was last told; None: nothing since it started.
     told: Option<View>,
+    phase: Phase,
+    /// Started in another phase than the boot's: at shutdown, the outputs
+    /// show the desktop's last frame or the console, which goes at once.
+    late: bool,
+    update_progress: f32,
+    /// The theme, for the boots that progress compares.
+    theme: String,
+    progress: Progress,
+    /// What the theme was last given of it.
+    shown_progress: f32,
+    /// When progress was last worked out.
+    progress_at: Option<Time>,
+    /// `plymouth pause-progress`.
+    paused: bool,
+    /// The clock of the boot stands still while a prompt waits or progress
+    /// is paused: since when, and for how long it has stood before.
+    waiting_since: Option<Time>,
+    waited: Duration,
+    /// The units PID 1 said had started, for [`Action::Save`].
+    units: Vec<(String, u64)>,
+    status: String,
+    saved: bool,
+    details: bool,
+    log: VecDeque<String>,
 }
 
 impl Default for Splash {
@@ -423,6 +511,8 @@ impl Splash {
     pub fn new() -> Self {
         Self {
             started: false,
+            ready_due: None,
+            theme_shown: false,
             display: Display::Free,
             outputs: Vec::new(),
             prompts: Vec::new(),
@@ -437,12 +527,43 @@ impl Splash {
             kept: false,
             renderer: Renderer::Off,
             told: None,
+            phase: Phase::Boot,
+            late: false,
+            update_progress: 0.0,
+            theme: String::new(),
+            progress: Progress::default(),
+            shown_progress: 0.0,
+            progress_at: None,
+            paused: false,
+            waiting_since: None,
+            waited: Duration::ZERO,
+            units: Vec::new(),
+            status: String::new(),
+            saved: false,
+            details: false,
+            log: VecDeque::new(),
         }
     }
 
     /// With a theme: the renderer starts when the display is first held.
     pub fn with_theme() -> Self {
         Self { renderer: Renderer::NotYet, ..Self::new() }
+    }
+
+    /// The theme's name, and what the earlier boots that showed it say.
+    pub fn with_progress(self, theme: &str, estimate: Option<Estimate>) -> Self {
+        Self { theme: theme.to_owned(), progress: Progress::new(estimate), ..self }
+    }
+
+    /// For a `mlemd` started at shutdown, or for an update
+    /// (docs/design/handoff.md, "On the way down"): no boot to measure.
+    pub fn in_phase(self, phase: Phase) -> Self {
+        Self { phase, late: phase != Phase::Boot, ..self }
+    }
+
+    /// `mlem.details=1`: the details view from the start.
+    pub fn showing_details(self) -> Self {
+        Self { details: true, ..self }
     }
 
     /// The only place that decides what happens next.
@@ -461,11 +582,19 @@ impl Splash {
                 if !self.outputs.is_empty() {
                     self.hold(&mut actions);
                 }
-                actions.push(Action::Ready);
+                if self.late && self.renderer != Renderer::Off && !self.outputs.is_empty() {
+                    self.ready_due = Some(Time(now.0 + LATE_READY));
+                } else {
+                    actions.push(Action::Ready);
+                }
             }
             Event::OutputAdded(id) => {
                 if !self.outputs.iter().any(|output| output.id == id) {
-                    self.outputs.push(Output::new(id));
+                    let mut output = Output::new(id);
+                    // What is on it is nothing of Mlem's: the bridge frame
+                    // takes its place at once, until the theme comes.
+                    output.dark = self.late;
+                    self.outputs.push(output);
                 }
                 if self.started && self.display == Display::Free {
                     self.hold(&mut actions);
@@ -503,6 +632,11 @@ impl Splash {
                 }
             }
             Event::Withdrawn { file } => self.withdrawn(&file, now),
+            Event::Logged(lines) => {
+                for line in lines {
+                    self.logged(line);
+                }
+            }
             Event::Edit(edit) => self.edit(edit, &mut actions),
             Event::Locks(locks) => self.locks = locks,
             Event::VtRelease => {
@@ -538,9 +672,12 @@ impl Splash {
                 // draws right after (docs/design/handoff.md, "To the display manager").
                 self.leave(!retain, &mut actions);
                 actions.insert(actions.len() - 1, Action::Reply { connection, reply: Reply::Ack });
+                if let Some(save) = self.save(now) {
+                    actions.insert(actions.len() - 1, save);
+                }
                 return actions;
             }
-            Event::Plymouth { connection, request } => self.plymouth(connection, request, &mut actions),
+            Event::Plymouth { connection, request } => self.plymouth(connection, request, now, &mut actions),
             Event::PlymouthClosed { connection } => {
                 let file = plymouth_file(connection);
                 self.prompts.retain(|prompt| prompt.request.file != file);
@@ -549,6 +686,14 @@ impl Splash {
         }
         self.expire(now);
         self.settle(now, &mut actions);
+        if let Some(due) = self.ready_due {
+            let leaving = actions.iter().any(|action| matches!(action, Action::Exit));
+            if self.theme_shown || now >= due || self.renderer == Renderer::Off || leaving {
+                self.ready_due = None;
+                let at = if leaving { actions.len() - 1 } else { actions.len() };
+                actions.insert(at, Action::Ready);
+            }
+        }
         actions
     }
 
@@ -564,11 +709,50 @@ impl Splash {
             Renderer::Starting { since, waited: false, .. } => Some(since + RENDERER_WAIT),
             _ => None,
         };
-        expiring.chain(checking).chain(screenless).chain(renderer).min()
+        let progress = self.progress_moves().then_some(self.progress_at).flatten().map(|at| at + PROGRESS_EVERY);
+        expiring.chain(checking).chain(screenless).chain(renderer).chain(progress).chain(self.ready_due).min()
+    }
+
+    /// Whether progress moves on by itself, and a theme shows it.
+    fn progress_moves(&self) -> bool {
+        self.progress.known()
+            && self.phase == Phase::Boot
+            && !self.saved
+            && self.waiting_since.is_none()
+            && matches!(self.renderer, Renderer::Starting { .. } | Renderer::Ready { .. })
+    }
+
+    /// The time of the boot at `now`, in ms: `CLOCK_MONOTONIC` without the
+    /// waiting.
+    fn boot_ms(&self, now: Time) -> u64 {
+        let waiting = self.waiting_since.map_or(Duration::ZERO, |since| now.0.saturating_sub(since.0));
+        now.0.saturating_sub(self.waited + waiting).as_millis() as u64
+    }
+
+    /// The waiting so far, in ms.
+    fn waited_ms(&self, now: Time) -> u64 {
+        let waiting = self.waiting_since.map_or(Duration::ZERO, |since| now.0.saturating_sub(since.0));
+        (self.waited + waiting).as_millis() as u64
+    }
+
+    /// [`Action::Save`], if the boot ends now: the first time, and in the
+    /// boot's phase.
+    fn save(&mut self, now: Time) -> Option<Action> {
+        if self.saved || self.phase != Phase::Boot || self.late {
+            return None;
+        }
+        self.saved = true;
+        Some(Action::Save(Boot {
+            theme: self.theme.clone(),
+            waiting_ms: self.waited_ms(now),
+            end_ms: self.boot_ms(now),
+            units: std::mem::take(&mut self.units),
+        }))
     }
 
     /// What the screen should show now.
     pub fn view(&self) -> View {
+        let mut messages = self.messages.clone();
         let prompt = match (self.prompts.first(), &self.checking) {
             (Some(prompt), _) => Some(PromptView {
                 kind: prompt.request.kind,
@@ -588,9 +772,33 @@ impl Splash {
                 layout: self.locks.layout.clone(),
                 ..checking.view.clone()
             }),
-            (None, None) => None,
+            // A token that waits to be touched, when nothing else asks.
+            (None, None) => {
+                messages.iter().rposition(|message| TOUCH_MESSAGES.contains(&message.as_str())).map(|at| PromptView {
+                    kind: Kind::Touch,
+                    message: messages.remove(at),
+                    target: None,
+                    length: 0,
+                    echo: false,
+                    failed: 0,
+                    checking: false,
+                    caps_lock: self.locks.caps_lock,
+                    layout: self.locks.layout.clone(),
+                    not_after: None,
+                    waiting: 0,
+                })
+            }
         };
-        View { prompt, messages: self.messages.clone() }
+        View {
+            prompt,
+            messages,
+            phase: self.phase,
+            progress: self.progress.known().then_some(self.shown_progress),
+            status: self.status.clone(),
+            details: self.details,
+            log: if self.details { self.log.iter().cloned().collect() } else { Vec::new() },
+            update_progress: self.update_progress,
+        }
     }
 
     /// How many characters `mlemd` should hold.
@@ -666,7 +874,7 @@ impl Splash {
     /// Every request of Plymouth's but `quit` (docs/design/compatibility.md,
     /// "The socket"). Each gets its answer at once, except a prompt, which
     /// gets it when it is answered.
-    fn plymouth(&mut self, connection: u32, request: plymouth::Request, actions: &mut Vec<Action>) {
+    fn plymouth(&mut self, connection: u32, request: plymouth::Request, now: Time, actions: &mut Vec<Action>) {
         use plymouth::Request as R;
         if let R::Password(message) | R::Question(message) = &request
             && matches!(self.display, Display::Held | Display::Away)
@@ -674,22 +882,41 @@ impl Splash {
             self.plymouth_prompt(connection, message.clone(), matches!(request, R::Question(_)));
             return;
         }
+        let mut save = None;
         let reply = match request {
-            R::Ping
-            | R::Update(_)
-            | R::ChangeMode(_)
-            | R::SystemUpdate(_)
-            | R::SystemInitialized
-            | R::PauseProgress
-            | R::UnpauseProgress
-            | R::NewRoot(_)
-            | R::Error => Reply::Ack,
+            R::Ping | R::SystemInitialized | R::NewRoot(_) | R::Error => Reply::Ack,
+            R::Update(unit) => {
+                self.started(unit, now);
+                Reply::Ack
+            }
+            R::ChangeMode(mode) => {
+                self.change_mode(&mode);
+                Reply::Ack
+            }
+            R::SystemUpdate(percent) => {
+                self.update_progress = percent.min(100) as f32 / 100.0;
+                Reply::Ack
+            }
+            R::PauseProgress => {
+                self.paused = true;
+                Reply::Ack
+            }
+            R::UnpauseProgress => {
+                self.paused = false;
+                Reply::Ack
+            }
             R::HasActiveVt => {
                 if self.display == Display::Held {
                     Reply::Ack
                 } else {
                     Reply::Nak
                 }
+            }
+            // systemd hides its messages this way: `m` needs the text, and
+            // has long not worked with Plymouth (`plymouth_hide_message`).
+            R::ShowMessage(text) if text.is_empty() => {
+                self.messages.pop();
+                Reply::Ack
             }
             R::ShowMessage(text) => {
                 if !self.messages.contains(&text) {
@@ -714,6 +941,8 @@ impl Splash {
                 if self.display != Display::Gone {
                     self.deactivate(false, Display::Deactivated, actions);
                 }
+                // The display manager is there: the boot is over.
+                save = self.save(now);
                 Reply::Ack
             }
             R::Reactivate => {
@@ -737,6 +966,46 @@ impl Splash {
             R::Quit { .. } => unreachable!("handled in on()"),
         };
         actions.push(Action::Reply { connection, reply });
+        actions.extend(save);
+    }
+
+    /// PID 1 says the unit has started (`U`): the status, a milestone of
+    /// progress, and a line of the details view.
+    fn started(&mut self, unit: String, now: Time) {
+        let at = self.boot_ms(now);
+        if self.phase == Phase::Boot && !self.saved {
+            self.progress.reached(&unit, at);
+            if self.units.len() < MAX_UNITS && !self.units.iter().any(|(known, _)| *known == unit) {
+                self.units.push((unit.clone(), at));
+            }
+        }
+        self.logged(format!("[  OK  ] {unit}"));
+        self.status = unit;
+    }
+
+    fn logged(&mut self, mut line: String) {
+        kmsg::cut(&mut line, kmsg::MAX_LINE);
+        if self.log.len() == LOG_LINES {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
+    }
+
+    /// `plymouth change-mode`. An update's phase stays to the end: the
+    /// machine restarts behind it, as with Plymouth, whose `plymouthd
+    /// --mode=reboot` finds the update's daemon there and leaves it be.
+    fn change_mode(&mut self, mode: &Mode) {
+        let phase = match mode {
+            Mode::BootUp | Mode::Other(_) => Phase::Boot,
+            Mode::Shutdown => Phase::Shutdown,
+            Mode::Reboot => Phase::Reboot,
+            Mode::Updates | Mode::SystemUpgrade | Mode::SystemReset => Phase::Update,
+            Mode::FirmwareUpgrade => Phase::FirmwareUpdate,
+        };
+        let updating = matches!(self.phase, Phase::Update | Phase::FirmwareUpdate);
+        if !(updating && matches!(phase, Phase::Shutdown | Phase::Reboot)) {
+            self.phase = phase;
+        }
     }
 
     /// `plymouth ask-for-password` or `ask-question`, or a script that asks
@@ -820,6 +1089,12 @@ impl Splash {
         if self.display != Display::Held {
             return;
         }
+        // Esc clears what is typed first, and then shows or hides the log
+        // (docs/design/themes.md, "The details view").
+        if edit == Edit::Escape && (self.typed == 0 || self.front().is_none()) {
+            self.details = !self.details;
+            return;
+        }
         let Some(prompt) = self.prompts.first_mut() else { return };
         if prompt.answered {
             return;
@@ -894,6 +1169,22 @@ impl Splash {
     fn settle(&mut self, now: Time, actions: &mut Vec<Action>) {
         self.forget_stale(actions);
 
+        // The clock of the boot stands still while somebody is asked.
+        let waiting = self.paused || self.front().is_some();
+        match (waiting, self.waiting_since) {
+            (true, None) => self.waiting_since = Some(now),
+            (false, Some(since)) => {
+                self.waited += now.0.saturating_sub(since.0);
+                self.waiting_since = None;
+            }
+            _ => {}
+        }
+        if self.progress.known() && self.phase == Phase::Boot && !self.saved {
+            let progress = self.progress.at(self.boot_ms(now));
+            self.shown_progress = (progress * PROGRESS_STEPS).floor() / PROGRESS_STEPS;
+            self.progress_at = Some(now);
+        }
+
         let waiting = self.display == Display::Held && self.outputs.is_empty() && self.front().is_some();
         match (waiting, self.screenless_since) {
             (false, _) => self.screenless_since = None,
@@ -937,6 +1228,7 @@ impl Splash {
         // The renderer always knows the view, so that it has the right
         // frame ready when the display is Mlem's again.
         let view = self.view();
+        let drawn_plain = view.plain();
         if matches!(self.renderer, Renderer::Starting { .. } | Renderer::Ready { .. })
             && self.told.as_ref() != Some(&view)
         {
@@ -964,7 +1256,8 @@ impl Splash {
                 output.frame = None;
                 actions.push(Action::Shown { output: output.id });
             }
-            if output.frame.take().is_some() {
+            if let Some(entering) = output.frame.take() {
+                self.theme_shown |= !entering;
                 let whole = output.look != Look::Theme || output.stale;
                 output.look = Look::Theme;
                 output.drawn = None;
@@ -986,14 +1279,15 @@ impl Splash {
             }
             // Rule 3 (docs/design/handoff.md): nothing is drawn until there
             // is something new, or the output shows nothing at all.
-            let current = output.drawn.as_ref().map_or(view.is_empty() && !output.dark, |drawn| *drawn == view);
+            let current =
+                output.drawn.as_ref().map_or(drawn_plain.is_empty() && !output.dark, |drawn| *drawn == drawn_plain);
             if current {
                 continue;
             }
-            output.drawn = Some(view.clone());
+            output.drawn = Some(drawn_plain.clone());
             output.look = Look::Plain;
             output.flipping = true;
-            actions.push(Action::Draw { output: output.id, view: view.clone() });
+            actions.push(Action::Draw { output: output.id, view: drawn_plain.clone() });
         }
     }
 
@@ -1045,7 +1339,7 @@ fn redraw(output: &mut Output, renderer: Renderer) {
 
 /// A view that no real one equals.
 fn placeholder_view() -> View {
-    View { prompt: Some(placeholder()), messages: Vec::new() }
+    View { prompt: Some(placeholder()), ..View::default() }
 }
 
 /// What a prompt asked on Plymouth's socket is known by.

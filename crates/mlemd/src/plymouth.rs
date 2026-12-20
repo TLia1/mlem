@@ -178,6 +178,26 @@ impl Socket {
     }
 }
 
+/// At shutdown: if another `mlemd` listens on Plymouth's socket, it is
+/// told the phase, and to show the splash again if it had let go. An
+/// offline update's `mlemd` is still there when the machine restarts, and
+/// keeps showing the update (docs/design/handoff.md, "On the way down").
+/// False if nobody listens.
+pub fn forward(mode: &plymouth::Mode) -> io::Result<bool> {
+    use client::Io;
+    let mut stream = match System.connect() {
+        Ok(stream) => stream,
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for request in
+        [plymouth::Request::ChangeMode(mode.clone()), plymouth::Request::Reactivate, plymouth::Request::ShowSplash]
+    {
+        client::send(&mut stream, &request)?;
+    }
+    Ok(true)
+}
+
 /// `mlemd` called `plymouth`.
 pub fn command(arguments: &[String]) -> ExitCode {
     match client::parse(arguments) {

@@ -45,6 +45,9 @@ pub mod names {
     /// those that `theme.toml` names, and the `.slint` files (M4). The
     /// default theme is in the renderer, and has none.
     pub const THEMES: &str = "themes/";
+    /// `/var/lib/mlem/state.toml` as `mlem save` left it: the earlier boots
+    /// that progress is measured against (M5).
+    pub const STATE: &str = "state.toml";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

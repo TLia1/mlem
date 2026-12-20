@@ -94,6 +94,12 @@ pub struct Vm {
     /// `splash.theme`: a folder of the repository's `themes`, `default`, or
     /// `plain`.
     pub theme: String,
+    /// Disks of setup::MORE_DISKS, by name, beside the root's. The real
+    /// root opens them from the scenario's crypttab
+    /// (tests/vm/etc/mlem-vm/crypttab.NAME).
+    pub more_disks: &'static [&'static str],
+    /// A TPM, swtpm, from a copy of the state the setup sealed disks to.
+    pub tpm: bool,
 }
 
 /// A VM ready to start. The VM's folder is locked for as long as this lives.
@@ -102,6 +108,7 @@ pub struct Prepared {
     pub qemu: Command,
     pub dir: PathBuf,
     probe: bool,
+    tpm: Option<setup::Swtpm>,
     lock: File,
 }
 
@@ -116,6 +123,7 @@ pub struct Running {
     pub started: Instant,
     pub serial: Option<Lines>,
     pub probe: Option<Lines>,
+    _tpm: Option<setup::Swtpm>,
     _lock: File,
 }
 
@@ -152,6 +160,8 @@ pub fn run(args: &VmArgs) -> Result<()> {
         catnip_settings: String::new(),
         catnip_pictures: true,
         theme: args.theme.clone(),
+        more_disks: &[],
+        tpm: false,
     };
     let dir = target_dir().join("vm");
     let prepared = vm.prepare(&dir, args.fresh)?;
@@ -248,11 +258,14 @@ impl Vm {
         fs::create_dir(dir.join("share"))?;
         // The real root's Mlem: mlemd for its unit's ExecStopPost=, mlem for
         // `plymouth` and the units that end Mlem
-        // (tests/vm/etc/systemd/system-generators/mlem-vm).
+        // (tests/vm/etc/systemd/system-generators/mlem-vm); from M5 on,
+        // mlemd and its renderer for the splash on the way down, and mlem
+        // for mlem-save.service.
         fs::create_dir(dir.join("share/mlem"))?;
         for program in ["mlemd", "mlem"] {
             fs::copy(mlem_programs()?.join(program), dir.join("share/mlem").join(program))?;
         }
+        fs::copy(static_programs()?.join("mlem-renderer"), dir.join("share/mlem/mlem-renderer"))?;
         let (code, vars) = ovmf()?;
         fs::copy(&vars, dir.join("vars.fd")).with_context(|| format!("copying {}", vars.display()))?;
 
@@ -277,6 +290,30 @@ impl Vm {
         let snapshot = if self.snapshot { ",snapshot=on" } else { "" };
         qemu.arg("-drive").arg(format!("if=none,id=root,format=raw,file={}{snapshot}", disk.display()));
         qemu.args(["-device", "virtio-blk-pci,drive=root"]);
+        for name in self.more_disks {
+            let path = setup::more_disk(&shared, name);
+            qemu.arg("-drive").arg(format!("if=none,id={name},format=raw,file={}{snapshot}", path.display()));
+            qemu.arg("-device").arg(format!("virtio-blk-pci,drive={name}"));
+        }
+        // A copy of the setup's TPM: what the run does to it stays in the run.
+        let tpm = if self.tpm {
+            let state = dir.join(setup::TPM_STATE);
+            let _ = fs::remove_dir_all(&state);
+            fs::create_dir(&state)?;
+            let setup_state = shared.join(setup::TPM_STATE);
+            let entries = fs::read_dir(&setup_state)
+                .with_context(|| format!("the VM's setup made no TPM, in {}", setup_state.display()))?;
+            for entry in entries {
+                let path = entry?.path();
+                if path.extension().is_some_and(|extension| extension == "permall") {
+                    fs::copy(&path, state.join(path.file_name().context("a file without a name")?))?;
+                }
+            }
+            qemu.args(setup::Swtpm::qemu_args(setup::TPM_STATE));
+            Some(setup::Swtpm::start(&state)?)
+        } else {
+            None
+        };
         share(&mut qemu, "usr", "/usr", true);
         share(&mut qemu, "share", "share", true);
         share(&mut qemu, "out", "out", false);
@@ -324,7 +361,7 @@ impl Vm {
         if self.paused {
             qemu.arg("-S");
         }
-        Ok(Prepared { qemu, dir: dir.to_owned(), probe: self.probe, lock })
+        Ok(Prepared { qemu, dir: dir.to_owned(), probe: self.probe, tpm, lock })
     }
 
     fn command_line(&self) -> String {
@@ -387,7 +424,16 @@ impl Prepared {
             serial = Some(Lines::read(connect("serial.sock", &mut child)?, started, &self.dir.join("serial.log"))?);
             probe = Some(Lines::read(connect("probe.sock", &mut child)?, started, &self.dir.join("probe.log"))?);
         }
-        Ok(Running { child, dir: self.dir, qmp: Arc::new(Mutex::new(qmp)), started, serial, probe, _lock: self.lock })
+        Ok(Running {
+            child,
+            dir: self.dir,
+            qmp: Arc::new(Mutex::new(qmp)),
+            started,
+            serial,
+            probe,
+            _tpm: self.tpm,
+            _lock: self.lock,
+        })
     }
 }
 

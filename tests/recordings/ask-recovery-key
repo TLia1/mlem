@@ -1,0 +1,10 @@
+[Ask]
+PID=318
+Socket=/run/systemd/ask-password//sck.961c77fd16cd5f59
+AcceptCached=0
+Echo=0
+NotAfter=0
+Silent=0
+Message=Please enter recovery key for disk moved:
+Icon=drive-harddisk
+Id=cryptsetup:/dev/disk/by-uuid/6d6c656d-766d-4000-8000-006d6f766564

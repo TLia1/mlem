@@ -1,0 +1,18 @@
+# After each boot, adds it to the state of earlier boots that progress is
+# measured against (docs/design/configuration.md, "State"). mlemd leaves
+# the boot in /run/mlem/boot.toml when it ends; the next `mlem bundle`
+# takes the state into the initramfs.
+[Unit]
+Description=Save the boot splash's timings
+# Once Mlem has gone: it writes the file when the display manager takes
+# over, or at quit.
+After=plymouth-quit-wait.service
+ConditionPathExists=/run/mlem/boot.toml
+RequiresMountsFor=/var/lib/mlem
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mlem save
+
+[Install]
+WantedBy=multi-user.target

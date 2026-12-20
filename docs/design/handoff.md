@@ -182,6 +182,24 @@ GDM, SDDM and LightDM call the same `plymouth` commands, in the same order or ne
 
 At reboot and power-off, `mlem-shutdown.service` starts `mlemd` in the real root once the display manager has stopped. There is no bridge frame here: the desktop's last frame goes when the compositor closes the card, and Mlem draws the theme's shutdown phase as soon as it can. It stays, with its descriptors open and its `argv[0]` starting with `@`, until the kernel restarts the machine. An offline update shows its progress in the same way, in the theme's update phase.
 
+What M5 built:
+
+- **`mlem-shutdown@.service`**, a template: `mlem-shutdown@reboot`, `@poweroff`, `@halt` and `@kexec`, each wanted by its target, after the display manager, `getty@tty1.service` and `mlem.service` have stopped, and before `systemd-reboot.service` and the others. It runs `mlemd --phase=reboot` and so on.
+- **A `mlemd` that is still there is told instead.** The new one connects to Plymouth's socket first; if a `mlemd` answers, as during an offline update, it is sent `change-mode`, `reactivate` and `show-splash`, and the new one ends at once. Otherwise it starts as at boot, without the initramfs: its bundle is the copy the boot left in `/run/mlem`, its outputs show the bridge frame at once, and the theme follows with no wait.
+- **Both units say `SurviveFinalKillSignal=yes`**, so that systemd's final kill spares `mlemd` and its renderer, which is not root. `mlem.service` is no longer stopped at shutdown. On systemd before 255, the `@` keeps `mlemd`, and the plain look takes the renderer's place when it is killed.
+- **systemd hears that Mlem is ready once the theme is in**, not at once as at boot: when the theme's own frame, after its fade, goes to an output, or after 1 s at most (`LATE_READY`). systemd restarts the machine soon after that, and a splash that is not seen is no use. Without a theme, the plain look is there at once, and so is the answer.
+
+| Decision | Why | Rejected |
+| --- | --- | --- |
+| At shutdown, ready after the theme's entry, 1 s at most | The machine stops soon after: on a quick one, before a 400 ms fade has ended | Ready at once, as at boot: in the VM the theme only showed because Arch builds its shutdown initramfs at that moment, which takes 3 s |
+| `Slice=system.slice` in `mlem-shutdown@.service` | systemd puts a template's instances in a slice of the template's own, made with default dependencies. That slice conflicts with `shutdown.target`, and systemd left the instance out of the reboot's transaction without a word *(VM)* | A unit for each phase, which needs no slice but repeats itself four times |
+
+What M5 found *(VM)*:
+
+- **The theme is on screen about 960 ms after `systemctl reboot`**: `mlem-shutdown@reboot.service` starts once the units before it have stopped, `mlemd` takes the card and the VT, the renderer is ready 30 ms after its start, and the fade takes 400 ms. `mlemd` is ready 520 to 546 ms after its start.
+- **It stays until the kernel switches the outputs off**, in `device_shutdown()`, 160 to 190 ms before the kernel says "reboot: Restarting system". QEMU then shows "Display output is not active.". During an update, the update's screen stays as it is: the `mlemd` of `mlem-shutdown@reboot.service` finds the boot's, tells it, and ends.
+- **The `mlemd` that survives keeps the root busy.** systemd-shutdown cannot unmount it, remounts it read-only, which is what matters, and leaves its dm-crypt mapping open. Any process that survives the final kill from the real root does this, as Plymouth's `plymouthd`, spared in the same way, would.
+
 ## What has to change in Catnip and Mrrp
 
 | Project | Change | Needed for |

@@ -112,6 +112,7 @@ pub fn make(root: &Path, catnip: &Catnip) -> Made {
     };
 
     let theme_files = theme_files(root, &config.splash.theme, &config.theme_options, &mut notes);
+    let state = state(root, &config.splash.theme, &mut notes);
 
     let mut entries: Vec<(&str, &[u8])> = vec![(names::SETTINGS, settings.as_bytes())];
     for (name, picture) in &pictures {
@@ -130,12 +131,33 @@ pub fn make(root: &Path, catnip: &Catnip) -> Made {
             if names.options.is_empty() { String::new() } else { format!(", {}", names.options) },
         ));
     }
+    if let Some(state) = &state {
+        entries.push((names::STATE, state.as_bytes()));
+    }
     if let Some((table, locale)) = &compose {
         entries.push((names::COMPOSE, table));
         entries.push((names::COMPOSE_LOCALE, locale.as_bytes()));
         notes.push(format!("Compose: {locale}, {} KiB", table.len() / 1024));
     }
     Made { bytes: bundle::write(&entries), notes }
+}
+
+/// `/var/lib/mlem/state.toml`, as `mlem save` wrote it, if it can be read:
+/// what progress is measured against (docs/design/configuration.md, "State").
+fn state(root: &Path, theme: &str, notes: &mut Vec<String>) -> Option<String> {
+    let path = root.join(crate::save::STATE.trim_start_matches('/'));
+    let text = fs::read_to_string(&path).ok()?;
+    match mlem_core::state::State::read(&text) {
+        Ok(state) => {
+            let same = state.boots.iter().filter(|boot| boot.theme == theme).count();
+            notes.push(format!("state: {} earlier boots, {same} of them with {theme}", state.boots.len()));
+            Some(text)
+        }
+        Err(e) => {
+            notes.push(format!("{} is not used: {e}; progress is not known at the next boot", path.display()));
+            None
+        }
+    }
 }
 
 /// The files of the theme the settings name, each as

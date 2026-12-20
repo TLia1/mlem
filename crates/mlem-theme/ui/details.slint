@@ -1,0 +1,41 @@
+// The details view, as Mlem draws it in the place of a theme while Esc
+// shows it (docs/design/themes.md, "The details view"): the log, and the
+// prompt over it. A theme styles it through three options of its own, in
+// its theme.toml or a user's mlem.toml: details-background, details-text
+// and details-accent. A theme that says `own_details = true` draws
+// `Details` itself, and this is not used.
+
+import { Mlem, PromptKind } from "@mlem";
+import { Details, PromptCard, Style } from "@mlem-widgets";
+
+export component Splash inherits Window {
+    in property <color> details-background: #0c0c14;
+    in property <color> details-text: #e2e2ea;
+    in property <color> details-accent: #89b4fa;
+
+    background: root.details-background;
+
+    property <length> gap: 32px;
+    property <bool> asking: Mlem.prompt.kind != PromptKind.none;
+    property <length> card-room: root.asking ? card.preferred-height + 2 * root.gap : 0;
+
+    init => {
+        Style.accent = root.details-accent;
+        Style.ink = root.details-text;
+    }
+
+    Details {
+        width: root.width;
+        height: root.height - root.card-room;
+        background: transparent;
+        text: root.details-text;
+    }
+
+    // Below the log, so that its newest lines stay in sight.
+    card := PromptCard {
+        x: (parent.width - self.width) / 2;
+        y: root.height - root.card-room + root.gap;
+        width: min(parent.width - 2 * root.gap, 520px);
+        field-width: min(self.width, 360px);
+    }
+}

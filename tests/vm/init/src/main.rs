@@ -9,7 +9,13 @@
 //!
 //! The VM gets the disk as `/dev/vda` and two folders of the host: `usr`,
 //! and `setup`, which holds `passphrase`, `uuid` and `root/`, the files of
-//! the new root.
+//! the new root. From M5 on, `/dev/vdb` and the next are the disks of
+//! `two-disks` and `token`, which `setup/more-disks` names, a line each:
+//! name, UUID, passphrase, and the PCRs it is sealed to, if it is. They
+//! are only formatted: nothing is written on them. A disk with PCRs is
+//! sealed to the VM's TPM, swtpm, with `systemd-cryptenroll`, and given a
+//! recovery key in place of its passphrase; the key goes to the serial
+//! port, where xtask reads it.
 
 #![forbid(unsafe_code)]
 
@@ -83,7 +89,63 @@ fn run() -> Result<()> {
     mount(&*device, "/mnt", "ext4", MountFlags::empty(), None).context("mounting the new root")?;
     write_root(Path::new("/setup/root"), Path::new("/mnt"))?;
     unmount("/mnt", UnmountFlags::empty()).context("unmounting the new root")?;
-    run_program("cryptsetup", &["close", MAPPED])
+    run_program("cryptsetup", &["close", MAPPED])?;
+
+    let more = fs::read_to_string("/setup/more-disks").context("reading /setup/more-disks")?;
+    for (line, letter) in more.lines().zip(b'b'..) {
+        let (name, uuid, passphrase, pcrs) = match line.split(' ').collect::<Vec<_>>()[..] {
+            [name, uuid, passphrase] => (name, uuid, passphrase, None),
+            [name, uuid, passphrase, pcrs] => (name, uuid, passphrase, Some(pcrs)),
+            _ => bail!("/setup/more-disks: {line:?}"),
+        };
+        // A key file is read whole: no line break.
+        fs::write("/tmp/key", passphrase)?;
+        let disk = format!("/dev/vd{}", char::from(letter));
+        #[rustfmt::skip]
+        run_program("cryptsetup", &[
+            "luksFormat", "--batch-mode", "--type", "luks2", "--uuid", uuid, "--label", &format!("mlem-vm-{name}"),
+            "--pbkdf", "argon2id", "--pbkdf-memory", "65536", "--pbkdf-parallel", "1", "--pbkdf-force-iterations", "4",
+            "--key-file=/tmp/key", &disk,
+        ])?;
+        if let Some(pcrs) = pcrs {
+            seal(name, &disk, pcrs)?;
+        }
+    }
+    Ok(())
+}
+
+/// Seals the disk to the TPM, as a machine whose disk only the TPM opens:
+/// with the PCRs `pcrs`, a recovery key, and no passphrase any more.
+fn seal(name: &str, disk: &str, pcrs: &str) -> Result<()> {
+    // The kernel's driver is built in, and has found QEMU's TPM by now, or soon.
+    let tpm = Path::new("/dev/tpmrm0");
+    for _ in 0..50 {
+        if tpm.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // No udev here to say which TPM there is: it is named.
+    #[rustfmt::skip]
+    run_program("systemd-cryptenroll", &[
+        "--unlock-key-file=/tmp/key", "--tpm2-device=/dev/tpmrm0", &format!("--tpm2-pcrs={pcrs}"), disk,
+    ])?;
+    let output = Command::new("systemd-cryptenroll")
+        .args(["--unlock-key-file=/tmp/key", "--recovery-key", "--wipe-slot=password", disk])
+        .env("DM_DISABLE_UDEV", "1")
+        .output()
+        .context("starting systemd-cryptenroll")?;
+    if !output.status.success() {
+        bail!("enrolling a recovery key for {name} failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    // Alone on its standard output.
+    let key = String::from_utf8(output.stdout).context("a recovery key that is not text")?;
+    let key = key.trim();
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        bail!("systemd-cryptenroll gave {name} no recovery key: {key:?}");
+    }
+    eprintln!("mlem-vm-init: recovery key {name} {key}");
+    Ok(())
 }
 
 /// The folders every root has, the links of a merged `/usr`, and the files

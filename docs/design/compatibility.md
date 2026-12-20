@@ -15,8 +15,8 @@ Plymouth listens on the abstract socket `/org/freedesktop/plymouthd` (`PLY_BOOT_
 | Request | Byte | From | What Mlem does |
 | --- | --- | --- | --- |
 | Ping | `P` | `plymouth --ping`, GDM | ACK while it runs |
-| Update | `U` | systemd's PID 1, for each unit it starts | Status line, and a step of [progress](themes.md#progress) |
-| Change mode | `C` | `plymouth change-mode` | Changes the [phase](themes.md#phases) |
+| Update | `U` | systemd's PID 1, for each service, mount and swap it starts | Status line, a line of the details view, and a step of [progress](themes.md#progress) |
+| Change mode | `C` | `plymouth change-mode` | Changes the [phase](themes.md#phases). An update's phase stays until the end, whatever comes after it |
 | System update | `u` | Offline updates | `update-progress` |
 | System initialized | `S` | Old scripts | ACK |
 | Deactivate | `D` | Display managers | Stops drawing, gives up master, puts the VT back in graphics mode, keeps the picture; then answers, then lets go of the keyboards ([rule 7](handoff.md#rules)) |
@@ -26,7 +26,7 @@ Plymouth listens on the abstract socket `/org/freedesktop/plymouthd` (`PLY_BOOT_
 | Password | `*` | Scripts that ask through Plymouth | A prompt; the answer goes back on this connection |
 | Cached password | `c` | Plymouth's own `plymouth` command and its password agent, before each `*` | NO ANSWER: Mlem keeps no passwords |
 | Question | `W` | `plymouth ask-question` | A prompt that shows what is typed |
-| Show message, hide message | `M`, `m` | systemd-cryptsetup, systemd-fsck, scripts | `messages` |
+| Show message, hide message | `M`, `m` | systemd-cryptsetup, systemd-fsck, scripts | `messages`; an empty `M` hides the newest. systemd-cryptsetup's two messages for a FIDO2 token are a [prompt to touch it](unlocking.md#kinds-of-questions) instead |
 | Keystroke, its removal | `K`, `L` | `plymouth watch-keystroke` | NAK: keys belong to the prompt |
 | Pause and unpause progress | `A`, `a` | Scripts | Holds `progress` |
 | Show splash, hide splash | `$`, `H` | systemd before an emergency shell, scripts | `H` gives the console back, so that the shell can be read |
@@ -48,6 +48,15 @@ From the recording, and from the scenarios that boot with Mlem in Plymouth's pla
 - **systemd's console agent puts the VT in text mode** when it starts asking, under Mlem too. Nothing shows while `mlemd` is DRM master, but once it is not, the console's next scroll would cover Mlem's last frame. `mlemd` sets graphics mode again when it lets go without giving the console back.
 - **Letting go of a keyboard's grab waits for the kernel**, 9 to 13 ms for each keyboard. With two keyboards, `deactivate` took 26 ms before its answer. The keyboards are now let go of after it: `deactivate` is answered in under 1 ms, as journald stamps `mlemd`'s lines.
 
+### What M5 found
+
+From systemd 262's source, `src/core/unit.c`, `src/shared/plymouth-util.c`, `src/shared/libfido2-util.c` and `src/shared/killall.c`:
+
+- **PID 1 announces services, mounts and swaps, never targets**, as each becomes active. [Progress](themes.md#progress) is measured by those units.
+- **systemd hides a message with an empty `M`**, not with `m`, which its source says has never worked. `plymouth_send_msg()` sends `M` and `A` (pause the progress) in one packet, and the hiding sends an empty `M` and `a`. Mlem takes an empty `M` as the end of the newest message.
+- **A FIDO2 token's "touch it" comes as a message**, "Please confirm presence on security token to unlock." or "Please verify user on security token to unlock.", and is hidden when the token answers. Mlem shows it as a prompt without a field, so that a theme can draw a token, and the plain look says "Touch your security token". Any other message stays a message.
+- **The final kill spares a unit's processes** if the unit says `SurviveFinalKillSignal=yes` (systemd 255 and later), whatever their user. An `argv[0]` that starts with `@` spares only root's processes: without the setting, the renderer, which is not root after its sandbox, would die at the end of an update.
+
 ## The `plymouth` command
 
 `/usr/bin/plymouth` is a link to `mlem` in the real root, and to `mlemd` in the initramfs: `emergency.service`, `rescue.service` and the `breakpoint-pre-*` units run `plymouth --wait quit` there, so that their shell can be read. Both take Plymouth's options when called by that name, with the same code in `mlem-core`:
@@ -66,9 +75,9 @@ Mlem's own:
 
 | Unit | Where | What it does |
 | --- | --- | --- |
-| `mlem.service` | Initramfs and real root | Runs `mlemd`. In the real root it starts Mlem only if the initramfs had none |
-| `mlem-shutdown.service` | Real root | Mlem at reboot, power-off, halt and kexec |
-| `mlem-save.service` | Real root | After the boot, keeps what Mlem learned about it in `/var/lib/mlem` |
+| `mlem.service` | Initramfs and real root | Runs `mlemd`. In the real root it starts Mlem only if the initramfs had none. It is not stopped at shutdown: an update's splash stays until the machine restarts |
+| `mlem-shutdown@.service` | Real root | Mlem at reboot, power-off, halt and kexec, one instance for each, wanted by its target. If `mlemd` is still there, that one is told the mode, and the instance ends |
+| `mlem-save.service` | Real root | After the boot, `mlem save`: keeps what Mlem learned about it in `/var/lib/mlem` |
 
 Plymouth's names, because others name them:
 
@@ -86,6 +95,8 @@ Plymouth's other units, and `systemd-ask-password-plymouth.*`, which come with P
 | No `plymouth-start.service`, not even as an alias of `mlem.service` | Mrrp ends a splash that does not let go with `systemctl kill --signal=KILL plymouth-start.service`. Under that name `mlemd` would die, and `restore-console` would take the VT back from the login screen. Without it the kill fails, and Mrrp goes on | An alias, so that `After=plymouth-start.service` orders after Mlem: `mlem.service` starts long before any display manager anyway |
 | No `/run/plymouth/pid` | Its only reader in systemd 262 is the console agent's condition, and the console agent is Mlem's safety net | Writing it, as Plymouth does: a crash of `mlemd` would leave no prompt |
 | `mlem-quit-late.service` after `systemd-user-sessions.service`, not after `graphical.target` | `plymouth-quit-wait.service` holds `multi-user.target`, and so `graphical.target`, until Mlem has gone: a unit after either would wait for itself | 30 s after `graphical.target`, as rule 9 first said |
+| `mlem-shutdown@.service`, a template, not `mlem-shutdown.service` | The phase comes from the instance, `--phase=%i`, and each target wants its own: `mlemd` knows at its start whether it restarts or powers off | One unit that asks systemd which target is on its way, or waits for Plymouth's `change-mode`, which nobody sends at shutdown |
+| `mlem.service` and `mlem-shutdown@.service` with `SurviveFinalKillSignal=yes`, and no `Conflicts=shutdown.target` | An offline update ends in a reboot with Mlem on screen: `mlemd` has to outlive the units, then the final kill, with its renderer | Starting a new `mlemd` for the reboot: the screen would go back to the console between the two |
 
 ## systemd
 

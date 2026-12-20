@@ -36,6 +36,7 @@ slint = "1.19"                # Slint edition it was written for
 entry = "theme.slint"
 extends = "default"           # optional: take everything not set here from that theme
 phases = ["boot", "shutdown", "update"]   # what it draws; the others fall to the default theme
+own_details = false           # true: it draws the details view itself, with Details
 
 [defaults]                    # options, easier to set here than in the .slint file
 accent = "#89b4fa"
@@ -110,11 +111,20 @@ A theme has no callbacks into Mlem, and receives no keys. Everything that typing
 
 ### Progress
 
-`progress` is how far this boot has come compared with the last ones, not the time that has passed. Mlem notes when systemd reached each target in the last boots, with the time spent waiting for a passphrase left out, and keeps that in its [state](configuration.md#state). It moves only forwards, and slows down instead of stopping when a boot takes longer than expected. Without earlier boots, `progress-known` is false, and a theme should show something that does not promise an end.
+`progress` is how far this boot has come compared with the last ones, not the time that has passed. Mlem notes when systemd started each unit in the last boots, with the time spent waiting for a passphrase left out, and keeps that in its [state](configuration.md#state). It moves only forwards, and slows down instead of stopping when a boot takes longer than expected. Without earlier boots, `progress-known` is false, and a theme should show something that does not promise an end.
+
+What M5 built (`mlem-core`'s `progress`):
+
+- **Units, not targets.** PID 1 tells Plymouth's socket of each service, mount and swap as it becomes active, and of no target ([What M5 found](compatibility.md#what-m5-found)). A unit's place is its time divided by the boot's, averaged over the earlier boots of the same theme that had it. A boot of another theme is left out: a theme that draws more is slower to start.
+- **The end of a boot** is when Mlem was told to leave, by `deactivate` or `quit`, less the waiting. A boot that ends in another phase, or with Mlem started late, is not kept.
+- **Between two units, time moves it.** From the furthest unit heard of, the boot's average length moves it on; a unit that comes earlier than expected moves it forwards at once, one that comes late never moves it back. Past 80 %, it slows: at twice the expected length it is at 97 %, at ten times at 99.5 %. While a prompt or `pause-progress` holds it, it stands.
+- **The theme hears of it every 250 ms**, in steps of 0.1 %, and only while it moves: a still boot redraws nothing.
 
 ### Phases
 
 One theme draws every phase, and can draw each differently: a spinner at boot, a farewell at shutdown, a percentage during an update. A phase that the theme does not list in `phases` is drawn by the default theme.
+
+What M5 built. `plymouth change-mode` sets the phase: `--updates`, `--system-upgrade` and `--system-reset` are `update`, `--firmware-upgrade` is `firmware-update`, `--shutdown` and `--reboot` are theirs, and `--boot-up` is `boot`. An update's phase stays until the machine restarts, even when `mlem-shutdown@reboot.service` says `--reboot`: the update is what the user waits for. The renderer compiles the default theme for a phase the theme leaves out the first time it is needed, and keeps it beside the theme. At shutdown, `mlemd` starts in its phase, with no wait before the theme and the bridge frame on every output at once: what was there is the desktop's last frame, or the console's.
 
 ## A theme from ready-made parts
 
@@ -152,6 +162,13 @@ The farewell plays when `leaving` turns true, which happens when a target that a
 ## The details view
 
 Esc, or `mlem.details=1` on the command line, shows the log: systemd's status lines and the kernel's messages from `/dev/kmsg`, in the theme's monospace font. A theme styles it through three options (background, text, accent), or replaces it with its own use of `Details`. Esc again goes back. A prompt stays above the log.
+
+What M5 built:
+
+- **Esc with something typed clears the field first.** Esc in an empty field, or with no prompt, shows the log or hides it. A passphrase typed half wrong is begun again with Esc, as in most fields.
+- **The log** is the last 100 lines: the kernel's messages above debug, read from `/dev/kmsg` as they come, and `[  OK  ] Started …` for each unit PID 1 announces. A line has at most 240 bytes. The renderer is sent the log only while the view is shown.
+- **Mlem's details view is a theme of its own**, `ui/details.slint` in `mlem-theme`, built into the renderer: `Details` over the whole output, and the prompt card below it. The renderer compiles it the first time Esc is pressed, and shows it in the theme's place. Its options are `details-background`, `details-text` and `details-accent`, which a theme sets in its `[defaults]` and a user in `[theme_options]`; a theme that does not have them as properties of its own is not told that they are unknown. A theme with `own_details = true` keeps the output, and draws `Details` itself when `Mlem.details` is true.
+- **Not built:** the plain look has no details view. With no theme, Esc only clears the field.
 
 ## What a theme cannot do
 

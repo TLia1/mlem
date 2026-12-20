@@ -11,6 +11,12 @@
 //! ([`sandbox`]), compiles the theme, waits for the outputs, sends `Ready`,
 //! and then draws a frame whenever something changed and `mlemd` has shown
 //! the last one of that output.
+//!
+//! From M5 on, an output shows one of three looks: the theme; the details
+//! view, which Mlem draws in its place unless the theme draws it itself;
+//! and the default theme, for a phase the theme leaves out
+//! (docs/design/themes.md, "Phases"). The other two are compiled when they
+//! are first needed.
 
 #![forbid(unsafe_code)]
 
@@ -22,9 +28,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use i_slint_common as _;
-use mlem_core::config::summary;
+use mlem_core::config::{Loose, summary};
 use mlem_core::renderer::{
-    self, BUNDLE_FD, FromRenderer, Hello, MAX_LEN, MAX_OUTPUTS, Output, SOCKET_FD, ToRenderer, VERSION, View,
+    self, BUNDLE_FD, FromRenderer, Hello, MAX_LEN, MAX_OUTPUTS, OsRelease, Output, SOCKET_FD, ToRenderer, VERSION, View,
 };
 use mlem_sys::channel::{self, Channel, Incoming};
 use mlem_sys::shared::Shared;
@@ -95,6 +101,9 @@ fn run() -> Result<(), String> {
     let renderer = Renderer {
         link,
         windows,
+        details: None,
+        fallback: None,
+        os: hello.os.clone(),
         theme,
         screens: Vec::new(),
         view: View::default(),
@@ -161,11 +170,24 @@ impl Link {
     }
 }
 
+/// What an output shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Theme = 0,
+    /// Mlem's details view, in the theme's place.
+    Details = 1,
+    /// The default theme, for a phase the theme does not draw.
+    Fallback = 2,
+}
+
 /// One output: the theme on it, and the memory it is drawn into.
 struct Drawing {
     id: u32,
     output: Output,
-    screen: Screen,
+    /// The screens of each [`Look`], made when first shown. The theme's is
+    /// always there.
+    screens: [Option<Screen>; 3],
+    look: Look,
     memory: Shared,
     /// `mlemd` has shown the last frame: the memory may be written.
     free: bool,
@@ -174,9 +196,35 @@ struct Drawing {
     last: Option<Instant>,
 }
 
+impl Drawing {
+    /// The screen that is shown.
+    fn screen(&mut self) -> &mut Screen {
+        shown(&mut self.screens, self.look)
+    }
+
+    fn shown(&self) -> &Screen {
+        self.screens[self.look as usize].as_ref().or(self.screens[0].as_ref()).expect("the theme's is always there")
+    }
+}
+
+/// The screen of `look`, or the theme's if it has none.
+fn shown(screens: &mut [Option<Screen>; 3], look: Look) -> &mut Screen {
+    let [theme, details, fallback] = screens;
+    let other = match look {
+        Look::Theme => None,
+        Look::Details => details.as_mut(),
+        Look::Fallback => fallback.as_mut(),
+    };
+    other.or(theme.as_mut()).expect("the theme's screen is always there")
+}
+
 struct Renderer {
     link: Link,
     windows: Windows,
+    /// The details view and the default theme, once they are needed.
+    details: Option<Theme>,
+    fallback: Option<Theme>,
+    os: OsRelease,
     theme: Theme,
     screens: Vec<Drawing>,
     view: View,
@@ -212,10 +260,13 @@ impl Renderer {
             ToRenderer::State(view) => {
                 let now = mlem_sys::clock::monotonic();
                 for drawing in &mut self.screens {
-                    drawing.screen.update(&view, now);
+                    for screen in drawing.screens.iter_mut().flatten() {
+                        screen.update(&view, now);
+                    }
                     drawing.changed = true;
                 }
                 self.view = view;
+                self.relook();
             }
             ToRenderer::Shown { output } => {
                 if let Some(drawing) = self.screens.iter_mut().find(|drawing| drawing.id == output) {
@@ -267,7 +318,16 @@ impl Renderer {
                         self.entered = true;
                     }
                     let id = output.id;
-                    self.screens.push(Drawing { id, output, screen, memory, free: true, changed: true, last: None });
+                    self.screens.push(Drawing {
+                        id,
+                        output,
+                        screens: [Some(screen), None, None],
+                        look: Look::Theme,
+                        memory,
+                        free: true,
+                        changed: true,
+                        last: None,
+                    });
                 }
                 Err(e) => log(4, &format!("output {}: {e}", output.id)),
             }
@@ -277,6 +337,99 @@ impl Renderer {
             self.ready_at = Some(Instant::now());
             self.link.send(&FromRenderer::Ready);
         }
+        self.relook();
+    }
+
+    /// What the view says each output shows: the details view while Esc
+    /// shows it, unless the theme draws it; the default theme for a phase
+    /// the theme leaves out; else the theme.
+    fn look(&self) -> Look {
+        let file = self.theme.source().file();
+        if self.view.details && !file.own_details {
+            Look::Details
+        } else if !file.phases.contains(&self.view.phase) {
+            Look::Fallback
+        } else {
+            Look::Theme
+        }
+    }
+
+    /// Shows the look the view asks for on every output, making its screen
+    /// if it has none. Another look's next frame goes whole to the output.
+    fn relook(&mut self) {
+        let look = self.look();
+        if look != Look::Theme && self.other(look).is_none() {
+            return;
+        }
+        let now = mlem_sys::clock::monotonic();
+        for at in 0..self.screens.len() {
+            if self.screens[at].look == look {
+                continue;
+            }
+            if look != Look::Theme && self.screens[at].screens[look as usize].is_none() {
+                let drawing = &self.screens[at];
+                let output = &drawing.output;
+                let monitor = Monitor {
+                    width: output.width,
+                    height: output.height,
+                    scale: output.scale,
+                    primary: output.primary,
+                };
+                let frame =
+                    Frame::from_xrgb(output.width, output.height, drawing.memory.bytes(), output.stride as usize * 4);
+                let before = Before { colour: output.bridge.colour, frame, picture: output.bridge.picture };
+                let theme = if look == Look::Details { &self.details } else { &self.fallback };
+                let shown = theme.as_ref().expect("loaded above").show(&self.windows, monitor, before);
+                match shown {
+                    Ok(mut screen) => {
+                        screen.update(&self.view, now);
+                        screen.skip_entry();
+                        self.screens[at].screens[look as usize] = Some(screen);
+                    }
+                    Err(e) => {
+                        log(4, &format!("output {}: {e}", output.id));
+                        continue;
+                    }
+                }
+            }
+            let drawing = &mut self.screens[at];
+            drawing.look = look;
+            // The theme comes back as it is after its entry: its fade
+            // from the bridge frame would make the picture jump.
+            let screen = drawing.screen();
+            if !screen.has_entered() || screen.is_entering() {
+                screen.skip_entry();
+                self.entered = true;
+            }
+            screen.show_whole();
+            drawing.changed = true;
+        }
+    }
+
+    /// The details view's theme or the default theme, compiled the first
+    /// time. None if it cannot be: the theme stays.
+    fn other(&mut self, look: Look) -> Option<&Theme> {
+        let (slot, source, options) = match look {
+            Look::Theme => return Some(&self.theme),
+            Look::Details => (&mut self.details, Source::details(), self.theme.details_options()),
+            Look::Fallback => (&mut self.fallback, Source::built_in(), BTreeMap::<String, Loose>::new()),
+        };
+        if slot.is_none() {
+            let started = Instant::now();
+            let name = source.name().to_owned();
+            match Theme::load(source, &options, self.os.clone()) {
+                Ok(theme) => {
+                    log(6, &format!("{name} loaded in {} ms", started.elapsed().as_millis()));
+                    self.link.problems(&theme.problems());
+                    *slot = Some(theme);
+                }
+                Err(problems) => {
+                    self.link.problems(&problems);
+                    return None;
+                }
+            }
+        }
+        slot.as_ref()
     }
 
     /// When the entry begins: once the bridge frame has been seen for long
@@ -285,7 +438,7 @@ impl Renderer {
     /// None before `Ready`.
     fn enters_at(&self, simple: bool) -> Option<Instant> {
         let ready = self.ready_at?;
-        if self.view.prompt.is_some() {
+        if self.view.prompt.is_some() || self.look() != Look::Theme {
             return Some(ready);
         }
         let wait = if simple { self.show_after.max(self.gpu_wait) } else { self.show_after };
@@ -297,12 +450,12 @@ impl Renderer {
         let due: Vec<usize> = (0..self.screens.len())
             .filter(|&at| {
                 let drawing = &self.screens[at];
-                !drawing.screen.has_entered() && self.enters_at(drawing.output.simple).is_some_and(|at| at <= now)
+                !drawing.shown().has_entered() && self.enters_at(drawing.output.simple).is_some_and(|at| at <= now)
             })
             .collect();
         for at in due {
             let drawing = &mut self.screens[at];
-            drawing.screen.enter();
+            drawing.screen().enter();
             drawing.changed = true;
             self.entered = true;
         }
@@ -313,13 +466,13 @@ impl Renderer {
     fn next_frame(&self) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         let mut sooner = |at: Instant| next = Some(next.map_or(at, |next| next.min(at)));
-        for drawing in self.screens.iter().filter(|drawing| !drawing.screen.has_entered()) {
+        for drawing in self.screens.iter().filter(|drawing| !drawing.shown().has_entered()) {
             if let Some(at) = self.enters_at(drawing.output.simple) {
                 sooner(at);
             }
         }
-        for drawing in self.screens.iter().filter(|drawing| drawing.free && drawing.screen.has_entered()) {
-            if drawing.changed || drawing.screen.is_moving() {
+        for drawing in self.screens.iter().filter(|drawing| drawing.free && drawing.shown().has_entered()) {
+            if drawing.changed || drawing.shown().is_moving() {
                 sooner(drawing.last.map_or_else(Instant::now, |last| last + FRAME));
             }
         }
@@ -332,14 +485,15 @@ impl Renderer {
     fn draw(&mut self) {
         let now = mlem_sys::clock::monotonic();
         for drawing in &mut self.screens {
-            drawing.screen.tick(now);
+            drawing.screen().tick(now);
             let due = drawing.last.is_none_or(|last| last.elapsed() >= FRAME);
-            if !drawing.free || !due || !drawing.screen.has_entered() {
+            if !drawing.free || !due || !drawing.shown().has_entered() {
                 continue;
             }
             let stride = drawing.output.stride as usize;
+            let screen = shown(&mut drawing.screens, drawing.look);
             let pixels: &mut [Xrgb] = mlem_theme::pixels::as_pixels(drawing.memory.bytes_mut());
-            let Some(drawn) = drawing.screen.draw(pixels, stride) else {
+            let Some(drawn) = screen.draw(pixels, stride) else {
                 drawing.changed = false;
                 continue;
             };

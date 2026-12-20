@@ -1,6 +1,7 @@
 //! The renderer as `mlemd` starts it: from its file, with its socket and
 //! the bundle, in its sandbox. Without root it makes a user namespace of
-//! its own, which most systems allow.
+//! its own, which most systems allow. Ubuntu, since 24.04, allows it only
+//! with `kernel.apparmor_restrict_unprivileged_userns=0`, as CI sets.
 
 use std::fs::File;
 use std::os::fd::AsFd;

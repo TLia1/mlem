@@ -8,7 +8,7 @@
 - [Repository layout](#repository-layout)
 - [Build rules](#build-rules)
 
-**M0 to M4 exist so far:** `mlem-sys`, the state machine, the ask files and the bridge frame in `mlem-core`, `mlemd` with the plain look and Plymouth's protocol, the renderer with its sandbox, `mlem-theme`, three themes, `mlem-preview`, `mlem bundle` with the keymap, the pictures and the theme, the units, and `cargo xtask vm`, `test`, `record`, `probe`, `golden`, `size`, `lint` and `deps`, with the test VM's own programs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
+**M0 to M5 exist so far:** `mlem-sys`, the state machine, the ask files and the bridge frame in `mlem-core`, `mlemd` with the plain look and Plymouth's protocol, the renderer with its sandbox, `mlem-theme`, three themes, `mlem-preview`, `mlem bundle` with the keymap, the pictures, the theme and the state of earlier boots, `mlem save`, progress, the details view, the shutdown and update phases, the units, and `cargo xtask vm`, `test`, `record`, `probe`, `golden`, `size`, `lint` and `deps`, with the test VM's own programs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
 
 [Testing](testing.md) has what is to be tested and how, [Architecture](../design/architecture.md) is the place to start with the code, and the [roadmap](roadmap.md) says what comes in which order.
 
@@ -162,7 +162,7 @@ mlem/
 │   ├── recordings/         # what systemd and Plymouth send each other, byte for byte
 │   └── vm/
 │       ├── esp/            # the ESP's skeleton: Catnip's configuration and themes
-│       ├── etc/            # the real root's /etc skeleton, with crypttab, and the generator that installs Mlem
+│       ├── etc/            # the real root's /etc skeleton, with the scenarios' crypttabs, and the generator that installs Mlem
 │       ├── camera/         # watches the screen from the host, through QMP
 │       ├── init/           # the setup mode's init: formats the disk and writes the root
 │       ├── initcpio/       # the VM's own mkinitcpio hook and units

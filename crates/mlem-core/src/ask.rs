@@ -58,6 +58,10 @@ pub enum Kind {
     Pin,
     /// Anything else with `Echo` set: what is typed is shown.
     Question,
+    /// A security token waits to be touched, and nothing is typed. It is
+    /// never a request: systemd-cryptsetup says it as a Plymouth message,
+    /// which the state machine shows as this prompt (M5).
+    Touch,
 }
 
 /// Why a file is not a request Mlem answers.
@@ -233,11 +237,24 @@ mod tests {
     /// What systemd 262 wrote in the test VM (tests/recordings): its
     /// systemd-cryptsetup for the encrypted root, first and after a wrong
     /// passphrase, and with `rd.luks.options=timeout=8s`, and
-    /// `systemd-ask-password` in the real root.
+    /// `systemd-ask-password` in the real root. From M5, the real root's
+    /// systemd-cryptsetup for a disk whose TPM failed, which has only a
+    /// recovery key left (`token`).
     const PASSPHRASE: &[u8] = include_bytes!("../../../tests/recordings/ask-passphrase");
     const AGAIN: &[u8] = include_bytes!("../../../tests/recordings/ask-passphrase-again");
     const TIMEOUT: &[u8] = include_bytes!("../../../tests/recordings/ask-timeout");
     const QUESTION: &[u8] = include_bytes!("../../../tests/recordings/ask-question");
+    const RECOVERY_KEY: &[u8] = include_bytes!("../../../tests/recordings/ask-recovery-key");
+
+    #[test]
+    fn reads_a_recovery_key_s_request() {
+        let request = parse("ask.3449312535102742509", RECOVERY_KEY).unwrap();
+        assert_eq!(request.kind, Kind::RecoveryKey);
+        assert_eq!(request.message, "Please enter recovery key for disk moved:");
+        assert_eq!(request.target.as_deref(), Some("moved"));
+        // The root's passphrase, kept in the keyring, was tried first.
+        assert!(!request.accept_cached);
+    }
 
     #[test]
     fn reads_what_systemd_cryptsetup_writes() {

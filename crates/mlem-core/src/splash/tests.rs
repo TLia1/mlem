@@ -4,6 +4,7 @@ use std::time::Duration;
 use proptest::prelude::*;
 
 use super::*;
+use crate::progress::Estimate;
 
 fn at(ms: u64) -> Time {
     Time(Duration::from_millis(ms))
@@ -392,6 +393,200 @@ fn without_a_theme_there_is_no_renderer() {
     assert_eq!(splash.on(Event::Started, at(0)), [Action::Hold, Action::Ready]);
 }
 
+fn plymouth(request: plymouth::Request) -> Event {
+    Event::Plymouth { connection: 9, request }
+}
+
+fn tells(actions: &[Action]) -> Vec<&View> {
+    actions.iter().filter_map(|action| if let Action::Tell(view) = action { Some(view) } else { None }).collect()
+}
+
+#[test]
+fn esc_clears_the_field_first_and_then_shows_the_log() {
+    let mut splash = prompted();
+    splash.on(Event::Logged(vec!["[    0.100000] Linux version".into()]), at(1));
+    assert!(splash.view().log.is_empty(), "the log goes to the theme only while it is shown");
+    splash.on(Event::Edit(Edit::Insert), at(2));
+    assert_eq!(splash.on(Event::Edit(Edit::Escape), at(3))[0], Action::Secret(SecretEdit::Wipe));
+    assert!(!splash.view().details);
+    splash.on(Event::Edit(Edit::Escape), at(4));
+    let view = splash.view();
+    assert!(view.details);
+    assert_eq!(view.log, ["[    0.100000] Linux version"]);
+    assert!(view.prompt.is_some(), "the prompt stays");
+    splash.on(Event::Plymouth { connection: 1, request: plymouth::Request::Update("sysroot.mount".into()) }, at(5));
+    assert_eq!(splash.view().log.last().map(String::as_str), Some("[  OK  ] sysroot.mount"));
+    assert_eq!(splash.view().status, "sysroot.mount");
+    splash.on(Event::Edit(Edit::Escape), at(6));
+    assert!(!splash.view().details);
+    // The plain look draws none of it.
+    assert_eq!(splash.view().plain(), View { prompt: splash.view().prompt, ..View::default() });
+}
+
+#[test]
+fn the_log_keeps_its_last_lines() {
+    let mut splash = Splash::new().showing_details();
+    splash.on(Event::Logged((0..LOG_LINES + 5).map(|n| format!("line {n}")).collect()), at(0));
+    let log = splash.view().log;
+    assert_eq!(log.len(), LOG_LINES);
+    assert_eq!(log[0], "line 5");
+}
+
+#[test]
+fn the_phase_follows_change_mode_and_an_update_stays_to_the_end() {
+    let mut splash = Splash::new();
+    assert_eq!(splash.view().phase, Phase::Boot);
+    splash.on(plymouth(plymouth::Request::ChangeMode(plymouth::Mode::Shutdown)), at(0));
+    assert_eq!(splash.view().phase, Phase::Shutdown);
+    splash.on(plymouth(plymouth::Request::ChangeMode(plymouth::Mode::SystemUpgrade)), at(0));
+    splash.on(plymouth(plymouth::Request::SystemUpdate(42)), at(0));
+    assert_eq!((splash.view().phase, splash.view().update_progress), (Phase::Update, 0.42));
+    splash.on(plymouth(plymouth::Request::ChangeMode(plymouth::Mode::Reboot)), at(0));
+    assert_eq!(splash.view().phase, Phase::Update, "the machine restarts behind the update");
+    splash.on(plymouth(plymouth::Request::ChangeMode(plymouth::Mode::FirmwareUpgrade)), at(0));
+    assert_eq!(splash.view().phase, Phase::FirmwareUpdate);
+}
+
+#[test]
+fn a_token_that_waits_to_be_touched_is_a_prompt() {
+    let mut splash = Splash::new();
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    splash.on(Event::Started, at(0));
+    splash.on(plymouth(plymouth::Request::ShowMessage("Checking disks".into())), at(1));
+    splash.on(Event::Flipped(OutputId(1)), at(1));
+    // As systemd-cryptsetup sends it: the message, and progress paused.
+    let actions = splash.on(plymouth(plymouth::Request::ShowMessage(TOUCH_MESSAGES[0].into())), at(2));
+    splash.on(plymouth(plymouth::Request::PauseProgress), at(2));
+    let view = &draws(&actions)[0];
+    let prompt = view.prompt.as_ref().unwrap();
+    assert_eq!((prompt.kind, prompt.message.as_str()), (Kind::Touch, TOUCH_MESSAGES[0]));
+    assert_eq!(view.messages, ["Checking disks"], "it is not a message as well");
+    assert_eq!(splash.on(Event::Edit(Edit::Insert), at(3)), [], "nothing is typed for it");
+    // Touched: systemd hides it with an empty message.
+    splash.on(Event::Flipped(OutputId(1)), at(4));
+    let actions = splash.on(plymouth(plymouth::Request::ShowMessage(String::new())), at(5));
+    assert_eq!(draws(&actions)[0].prompt, None);
+    assert_eq!(splash.view().messages, ["Checking disks"]);
+    // A passphrase's prompt comes first; the touch stays a message meanwhile.
+    splash.on(plymouth(plymouth::Request::ShowMessage(TOUCH_MESSAGES[1].into())), at(6));
+    splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(6));
+    let view = splash.view();
+    assert_eq!(view.prompt.unwrap().kind, Kind::Passphrase);
+    assert_eq!(view.messages, ["Checking disks", TOUCH_MESSAGES[1]]);
+}
+
+#[test]
+fn the_end_of_the_boot_is_saved_once_without_the_waiting() {
+    let mut splash = Splash::new().with_progress("default", None);
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    splash.on(Event::Started, at(0));
+    splash.on(plymouth(plymouth::Request::Update("systemd-udevd.service".into())), at(500));
+    // Four seconds at a prompt count for nothing.
+    splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(1000));
+    splash.on(plymouth(plymouth::Request::Update("systemd-udevd.service".into())), at(2000));
+    splash.on(Event::Edit(Edit::Insert), at(4900));
+    splash.on(Event::Edit(Edit::Submit), at(5000));
+    splash.on(plymouth(plymouth::Request::Update("sysroot.mount".into())), at(6000));
+    let actions = splash.on(plymouth(plymouth::Request::Deactivate), at(8000));
+    let saved: Vec<&Boot> =
+        actions.iter().filter_map(|action| if let Action::Save(boot) = action { Some(boot) } else { None }).collect();
+    assert_eq!(
+        saved,
+        [&Boot {
+            theme: "default".into(),
+            waiting_ms: 4000,
+            end_ms: 4000,
+            units: vec![("systemd-udevd.service".into(), 500), ("sysroot.mount".into(), 2000)],
+        }]
+    );
+    let at_reply = actions.iter().position(|action| matches!(action, Action::Reply { .. })).unwrap();
+    assert!(matches!(actions[at_reply + 1], Action::Save(_)), "after the answer: the display manager goes on");
+    splash.on(plymouth(plymouth::Request::Reactivate), at(9000));
+    let actions = splash.on(plymouth(plymouth::Request::Quit { retain: false }), at(9500));
+    assert!(!actions.iter().any(|action| matches!(action, Action::Save(_))), "{actions:?}");
+    assert_eq!(actions.last(), Some(&Action::Exit));
+}
+
+#[test]
+fn quit_saves_too_but_not_at_shutdown_nor_after_an_update() {
+    let mut splash = Splash::new();
+    let actions = splash.on(plymouth(plymouth::Request::Quit { retain: false }), at(3000));
+    assert!(matches!(actions[actions.len() - 2], Action::Save(Boot { end_ms: 3000, .. })), "{actions:?}");
+    let mut splash = Splash::new().in_phase(Phase::Reboot);
+    let actions = splash.on(plymouth(plymouth::Request::Quit { retain: false }), at(3000));
+    assert!(!actions.iter().any(|action| matches!(action, Action::Save(_))), "{actions:?}");
+    let mut splash = Splash::new();
+    splash.on(plymouth(plymouth::Request::ChangeMode(plymouth::Mode::Updates)), at(1000));
+    let actions = splash.on(plymouth(plymouth::Request::Quit { retain: false }), at(3000));
+    assert!(!actions.iter().any(|action| matches!(action, Action::Save(_))), "{actions:?}");
+}
+
+#[test]
+fn progress_moves_on_by_itself_and_stands_while_a_prompt_waits() {
+    let boots = [Boot { theme: "default".into(), waiting_ms: 0, end_ms: 4000, units: Vec::new() }];
+    let mut splash = themed_with(Splash::with_theme().with_progress("default", Estimate::new(&boots, "default")));
+    let deadline = splash.next_deadline().unwrap();
+    assert_eq!(deadline, at(0) + PROGRESS_EVERY);
+    let actions = splash.on(Event::Tick, at(1000));
+    assert_eq!(tells(&actions)[0].progress, Some(0.25));
+    splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(1000));
+    assert!(splash.next_deadline().is_none(), "no ticks while it waits");
+    splash.on(Event::Withdrawn { file: "ask.1".into() }, at(3000));
+    let actions = splash.on(Event::Tick, at(4000));
+    assert_eq!(tells(&actions)[0].progress, Some(0.5), "the two seconds at the prompt are left out");
+    // Without earlier boots of this theme, it is not known.
+    let mut splash = themed_with(Splash::with_theme().with_progress("rise", Estimate::new(&boots, "rise")));
+    assert_eq!(splash.view().progress, None);
+    assert!(splash.next_deadline().is_some_and(|deadline| deadline > at(0) + PROGRESS_EVERY), "only the renderer's");
+    assert!(tells(&splash.on(Event::Tick, at(1000))).is_empty());
+}
+
+#[test]
+fn at_shutdown_the_outputs_get_the_bridge_frame_at_once() {
+    let mut splash = Splash::with_theme().in_phase(Phase::Reboot);
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    let actions = splash.on(Event::Started, at(0));
+    assert!(actions.contains(&Action::StartRenderer { entry: true }));
+    // The renderer is late: the bridge frame hides the console meanwhile.
+    let actions = splash.on(Event::Tick, at(300));
+    assert_eq!(draws(&actions), [&View::default()]);
+    assert_eq!(splash.view().phase, Phase::Reboot);
+}
+
+#[test]
+fn at_shutdown_systemd_hears_of_mlem_once_the_theme_is_in() {
+    // The theme's own frame after its entry: then, and not before.
+    let mut splash = Splash::with_theme().in_phase(Phase::Shutdown);
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    let actions = splash.on(Event::Started, at(0));
+    assert!(!actions.contains(&Action::Ready), "{actions:?}");
+    splash.on(Event::RendererReady, at(30));
+    let actions = splash.on(Event::RendererDrew { output: OutputId(1), entering: true }, at(40));
+    assert!(!actions.contains(&Action::Ready), "an entry's frame is not the theme yet: {actions:?}");
+    splash.on(Event::Flipped(OutputId(1)), at(50));
+    let actions = splash.on(Event::RendererDrew { output: OutputId(1), entering: false }, at(440));
+    assert_eq!(actions.iter().filter(|action| **action == Action::Ready).count(), 1, "{actions:?}");
+    assert!(!splash.on(Event::Tick, at(1000)).contains(&Action::Ready), "once");
+    // A theme that never comes holds the machine up for a second at most.
+    let mut splash = Splash::with_theme().in_phase(Phase::Reboot);
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    splash.on(Event::Started, at(0));
+    assert!(!splash.on(Event::Tick, at(999)).contains(&Action::Ready));
+    assert_eq!(splash.next_deadline(), Some(at(1000)));
+    assert!(splash.on(Event::Tick, at(1000)).contains(&Action::Ready));
+    // The plain look is there at once, and so is Mlem.
+    let mut splash = Splash::new().in_phase(Phase::Reboot);
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    assert!(splash.on(Event::Started, at(0)).contains(&Action::Ready));
+}
+
+/// A splash with a theme that holds the display, with one output.
+fn themed_with(mut splash: Splash) -> Splash {
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    splash.on(Event::Started, at(0));
+    splash
+}
+
 fn any_event() -> impl Strategy<Value = Event> {
     let output = (0u32..3).prop_map(OutputId);
     let file = (0u8..3).prop_map(|n| format!("ask.{n}"));
@@ -419,7 +614,14 @@ fn any_event() -> impl Strategy<Value = Event> {
         Just(plymouth::Request::CachedPassword),
         Just(plymouth::Request::ShowMessage("Touch the token".into())),
         Just(plymouth::Request::HideMessage("Touch the token".into())),
+        Just(plymouth::Request::ShowMessage(TOUCH_MESSAGES[0].into())),
+        Just(plymouth::Request::ShowMessage(String::new())),
         Just(plymouth::Request::Reload),
+        Just(plymouth::Request::ChangeMode(plymouth::Mode::Updates)),
+        Just(plymouth::Request::ChangeMode(plymouth::Mode::Reboot)),
+        Just(plymouth::Request::SystemUpdate(40)),
+        Just(plymouth::Request::PauseProgress),
+        Just(plymouth::Request::UnpauseProgress),
     ];
     let edit = prop_oneof![
         8 => Just(Edit::Insert),
@@ -448,6 +650,7 @@ fn any_event() -> impl Strategy<Value = Event> {
         1 => (1u32..3).prop_map(|pid| Event::Exited { pid }),
         1 => Just(Event::CtrlAltDelete),
         1 => Just(Event::Tick),
+        1 => Just(Event::Logged(vec!["[    1.000000] usb 1-1: new device".to_owned()])),
         4 => (connection.clone(), plymouth).prop_map(|(connection, request)| Event::Plymouth { connection, request }),
         1 => connection.prop_map(|connection| Event::PlymouthClosed { connection }),
     ]
@@ -487,6 +690,7 @@ struct Model {
     taken_back: bool,
     ready: u32,
     exited: bool,
+    saved: bool,
 }
 
 /// The renderer, as the actions have started and told it.
@@ -530,7 +734,15 @@ proptest! {
 }
 
 fn keeps_promises(run: Vec<(u64, Event)>, theme: bool) -> Result<(), TestCaseError> {
-    let mut splash = if theme { Splash::with_theme() } else { Splash::new() };
+    // With earlier boots: progress moves, and the renderer is told.
+    let boots = [crate::state::Boot {
+        theme: "default".into(),
+        waiting_ms: 0,
+        end_ms: 3000,
+        units: vec![("sysroot.mount".into(), 1000)],
+    }];
+    let estimate = crate::progress::Estimate::new(&boots, "default");
+    let mut splash = if theme { Splash::with_theme().with_progress("default", estimate) } else { Splash::new() };
     let mut model = Model::default();
     let mut renderer: Option<RendererModel> = None;
     let mut starts = 0;
@@ -657,7 +869,7 @@ fn keeps_promises(run: Vec<(u64, Event)>, theme: bool) -> Result<(), TestCaseErr
                         model.asked || model.taken_back || model.dark.contains(output) || themed.contains(output),
                         "drew before there was anything new"
                     );
-                    prop_assert_eq!(drawn, &view, "drew an old view");
+                    prop_assert_eq!(drawn, &view.plain(), "drew an old view");
                     model.drawn.insert(*output, drawn.clone());
                     themed.remove(output);
                     repaint.remove(output);
@@ -720,6 +932,10 @@ fn keeps_promises(run: Vec<(u64, Event)>, theme: bool) -> Result<(), TestCaseErr
                 }
                 Action::SwitchVt(_) => prop_assert!(model.held),
                 Action::CtrlAltDelete => {}
+                Action::Save(_) => {
+                    prop_assert!(!model.saved, "saved the boot twice");
+                    model.saved = true;
+                }
                 Action::Exit => {
                     prop_assert_eq!(model.typed, 0, "exited before wiping");
                     model.exited = true;
@@ -767,7 +983,8 @@ fn keeps_promises(run: Vec<(u64, Event)>, theme: bool) -> Result<(), TestCaseErr
 
         // What was typed belongs to the prompt in front, which takes keys.
         // It stays while another VT is in front: the prompt is still open.
-        let open = view.prompt.as_ref().filter(|prompt| !prompt.checking);
+        // A token that waits to be touched is no request: the console has nothing to ask.
+        let open = view.prompt.as_ref().filter(|prompt| !prompt.checking && prompt.kind != Kind::Touch);
         if !(model.held || model.away) || open.is_none() {
             prop_assert_eq!(model.typed, 0, "kept keys with no prompt to take them");
         }
@@ -797,7 +1014,7 @@ fn keeps_promises(run: Vec<(u64, Event)>, theme: bool) -> Result<(), TestCaseErr
                     continue;
                 }
                 match model.drawn.get(output) {
-                    Some(drawn) => prop_assert_eq!(drawn, &view, "left an old frame on screen"),
+                    Some(drawn) => prop_assert_eq!(drawn, &view.plain(), "left an old frame on screen"),
                     None => {
                         prop_assert!(view.is_empty(), "left a prompt undrawn");
                         prop_assert!(!model.dark.contains(output), "left an output dark");

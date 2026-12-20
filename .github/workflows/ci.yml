@@ -43,5 +43,10 @@ jobs:
         run: rustup toolchain install
       - name: Install libxkbcommon, xkeyboard-config and X11's Compose tables
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xkb-data libx11-data
+      # The renderer's tests start it as mlemd does, and without root it
+      # makes a user namespace of its own (docs/design/security.md). Since
+      # 24.04, Ubuntu's AppArmor refuses that to unprivileged processes.
+      - name: Allow user namespaces, which the renderer's sandbox needs without root
+        run: sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked

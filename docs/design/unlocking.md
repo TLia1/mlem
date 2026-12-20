@@ -27,10 +27,10 @@ When a request disappears, because another agent answered it, or it expired, or 
 | Passphrase | A LUKS key slot with a passphrase | The disk's name and a field |
 | Recovery key | A systemd recovery key, after a token failed | The same, with a hint about the key's format |
 | PIN | A TPM2 or FIDO2 token that wants one | A shorter field |
-| Touch | A FIDO2 token that wants to be touched | A message, without a field. It comes as a Plymouth message, not as a request |
+| Touch | A FIDO2 token that wants to be touched | A prompt without a field. It comes as a Plymouth message, not as a request, and goes with the empty message that follows |
 | Question | Anything else with `Echo` set | A field that shows what is typed |
 
-The kind is read from `Id` and `Message`, since systemd-cryptsetup words them differently for each. M1 recorded the passphrase's requests in the test VM, and the tests replay them. The PIN's and the recovery key's need `swtpm`, and wait for the `token` scenario (M5); until then their wording is taken from systemd 262's source. A request of an unknown kind is shown as a passphrase: that is never wrong, only less helpful.
+The kind is read from `Id` and `Message`, since systemd-cryptsetup words them differently for each. M1 recorded the passphrase's requests in the test VM, and M5 the recovery key's, with `swtpm` (`token`); the tests replay them. The PIN's wording is still taken from systemd 262's source. A request of an unknown kind is shown as a passphrase: that is never wrong, only less helpful.
 
 ## What the theme sees
 
@@ -66,6 +66,18 @@ This is the renderer's message, from M4. The plain look draws from the state mac
 ## Several disks
 
 Requests are shown one at a time, the oldest first, and `waiting` says how many are behind it. With the same passphrase for every disk, systemd-cryptsetup tries the cached one before it asks, and the others never reach Mlem.
+
+What M5 found, with three more disks in the real root's `crypttab` *(VM)*:
+
+- **The root's passphrase opens a disk that has it without asking.** systemd-cryptsetup in the initramfs keeps what was typed in the kernel's keyring for 150 s, and the real root's tries it first: the disk `same` never reached Mlem.
+- **Two disks with another passphrase ask at once**, 420 ms apart, 1.2 s after the switch. Mlem shows the older, with `waiting` at 1, and the other once it is answered.
+- **A request that is already open does not take a passphrase from the keyring.** The two disks had the same one, and it had to be typed twice: systemd adds what was typed to the keyring after the first answer, but the second request was waiting by then.
+
+What M5 found with a TPM, `swtpm`, and two disks sealed to it *(VM)*:
+
+- **A disk the TPM opens makes no request**: Mlem sees nothing of it, and the splash goes on as before.
+- **A disk whose PCR does not match asks for its recovery key** once it has nothing else: "Please enter recovery key for disk moved:", with `AcceptCached=0`, since the root's passphrase in the keyring was tried first. The theme shows it as a recovery key.
+- **The request goes as soon as the key is given**, before the disk is open: the "Checking…" below covers that time.
 
 A wrong passphrase makes systemd-cryptsetup ask again, with a new request with the same `Id` and `AcceptCached=0` *(VM)*. Mlem counts these per `Id`, and the theme can say "wrong passphrase, try again" from `failed`. The delay between tries is systemd's and cryptsetup's.
 

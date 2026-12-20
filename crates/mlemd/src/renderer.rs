@@ -11,12 +11,14 @@ use std::ffi::CStr;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use mlem_core::OutputId;
 use mlem_core::config::{Config, Loose, Scale};
 use mlem_core::renderer::{
-    self, BridgeView, FromRenderer, Hello, MAX_LEN, MAX_OUTPUTS, MAX_RECTS, OsRelease, Rect, ToRenderer, VERSION, View,
+    self, BridgeView, FromRenderer, Hello, MAX_LEN, MAX_OUTPUTS, MAX_RECTS, OsRelease, Phase, Rect, ToRenderer,
+    VERSION, View,
 };
 use mlem_sys::Dir;
 use mlem_sys::channel::{Channel, Incoming};
@@ -28,8 +30,15 @@ use mlem_sys::shared::Shared;
 
 use crate::log::{debug, error, info, warning};
 
-/// Where packages put it (docs/development/packaging.md).
+/// Where packages put it (docs/development/packaging.md), beside `mlemd`.
 pub const PROGRAM: &str = "/usr/lib/mlem/mlem-renderer";
+
+/// The renderer beside `mlemd`'s own program: `/usr/lib/mlem` in the
+/// initramfs and in a package, the run's folder in the test VM's real root.
+fn program() -> PathBuf {
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("mlem-renderer")));
+    beside.unwrap_or_else(|| PathBuf::from(PROGRAM))
+}
 
 /// How often a renderer that is ready is asked whether it is alive, and
 /// how long it may take to say so.
@@ -108,7 +117,9 @@ pub struct Renderer {
 impl Renderer {
     /// The theme of `mlem.theme=` on the command line, else the settings'.
     /// None for the plain look: `plain`, or a renderer that cannot be started.
-    pub fn new(config: &Config, command_line: &str, bundle: Option<File>, dev: &Dir) -> Option<Self> {
+    /// Outside the boot, the theme comes in at once: there is no bridge
+    /// frame to show alone, and no GPU to wait for.
+    pub fn new(config: &Config, command_line: &str, bundle: Option<File>, dev: &Dir, phase: Phase) -> Option<Self> {
         let chosen = command_line.split_whitespace().filter_map(|word| word.strip_prefix("mlem.theme=")).next_back();
         let theme = chosen.unwrap_or(&config.splash.theme).to_owned();
         if theme == mlem_core::config::theme::PLAIN {
@@ -118,10 +129,11 @@ impl Renderer {
         // Without a bundle, the renderer gets an empty file, and shows the
         // built-in theme.
         let bundle = bundle.or_else(|| dev.file("null", Access::Read).ok());
-        let program = match File::open(PROGRAM) {
+        let path = program();
+        let program = match File::open(&path) {
             Ok(program) => program,
             Err(e) => {
-                warning!("no renderer at {PROGRAM}: {e}; the plain look stands in for the theme");
+                warning!("no renderer at {}: {e}; the plain look stands in for the theme", path.display());
                 return None;
             }
         };
@@ -136,8 +148,8 @@ impl Renderer {
             bundle,
             theme,
             options: config.theme_options.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
-            show_after_ms: config.splash.show_after.saturating_mul(1000),
-            gpu_wait_ms: config.display.gpu_wait.saturating_mul(1000),
+            show_after_ms: if phase == Phase::Boot { config.splash.show_after.saturating_mul(1000) } else { 0 },
+            gpu_wait_ms: if phase == Phase::Boot { config.display.gpu_wait.saturating_mul(1000) } else { 0 },
             scale: config.display.scale,
             os,
             running: None,
@@ -145,6 +157,11 @@ impl Renderer {
             zombies: Vec::new(),
             buffer: vec![0; MAX_LEN],
         })
+    }
+
+    /// The theme's name, as the settings give it.
+    pub fn theme(&self) -> &str {
+        &self.theme
     }
 
     /// Starts it, with the outputs there are. Each gets a new memory file

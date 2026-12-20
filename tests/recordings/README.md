@@ -11,6 +11,7 @@ by `cargo xtask test`, which keeps every ask file it sees in
 | `ask-passphrase-again` | the same, after a wrong passphrase: `AcceptCached=0` | `wrong-passphrase` |
 | `ask-timeout` | the same, with `rd.luks.options=timeout=8s`: `NotAfter=` is set | `timeout` |
 | `ask-question` | `systemd-ask-password --id=mlem-vm:switch-root` in the real root | `switch-root` |
+| `ask-recovery-key` | the real root's `systemd-cryptsetup`, for a disk sealed to a PCR value that is not there, with a recovery key and no passphrase: `AcceptCached=0` | `token` |
 
 Two things in them surprised the parser *(VM)*:
 

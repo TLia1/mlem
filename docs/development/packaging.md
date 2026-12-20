@@ -8,7 +8,7 @@ The package is called `mlem`. It conflicts with `plymouth` and provides it, beca
 | `/usr/bin/plymouth` | A link to `mlem` |
 | `/usr/lib/mlem/` | `mlemd`, `mlem-renderer`, and `mlem.toml` with every setting (`packaging/mlem.toml`) |
 | `/usr/share/mlem/themes/` | Bundled themes |
-| `/usr/lib/systemd/system/` | `mlem.service`, `mlem-quit-late.service`, `mlem-shutdown.service`, `mlem-save.service`, and `plymouth-quit.service` and `plymouth-quit-wait.service` for others to name |
+| `/usr/lib/systemd/system/` | `mlem.service`, `mlem-quit-late.service`, `mlem-shutdown@.service`, `mlem-save.service`, and `plymouth-quit.service` and `plymouth-quit-wait.service` for others to name |
 | `/usr/lib/initcpio/` | The mkinitcpio hook `mlem`: `install/mlem` |
 | `/usr/lib/dracut/modules.d/90mlem/` | The dracut module |
 | `/usr/lib/tmpfiles.d/mlem.conf` | `d /var/lib/mlem 0755 root root` |
@@ -30,10 +30,12 @@ ConditionKernelCommandLine=!nosplash
 ConditionVirtualization=!container
 # Ready before anybody asks: a console prompt then writes to a VT that shows nothing.
 Before=systemd-ask-password-console.service cryptsetup-pre.target sysinit.target
-Conflicts=shutdown.target
-Before=shutdown.target
 # Not stopped when the initramfs isolates initrd-switch-root.target.
 IgnoreOnIsolate=yes
+# Nor at shutdown: an offline update's splash stays until the machine
+# restarts, and mlem-shutdown@.service tells it the phase. Neither it nor
+# the renderer gets the last SIGTERM and SIGKILL (systemd 255 and later).
+SurviveFinalKillSignal=yes
 
 [Service]
 Type=notify
@@ -62,6 +64,15 @@ The other three are in `packaging/systemd`, and each is wanted by `multi-user.ta
 | `mlem-quit-late.service` | `mlem quit --after 30`, `Type=exec` | Mlem ends on every path, also when a display manager conflicts with `plymouth-quit.service` and never says `quit` ([rule 9](../design/handoff.md#rules)) |
 
 The `no-quit` and `to-getty` scenarios boot with them *(VM)*.
+
+Two more, from M5, for the real root:
+
+| Unit | Runs | Enabled as |
+| --- | --- | --- |
+| `mlem-save.service` | `mlem save`, `Type=oneshot`, after `plymouth-quit-wait.service`, if `/run/mlem/boot.toml` is there | Wanted by `multi-user.target` |
+| `mlem-shutdown@.service` | `@/usr/lib/mlem/mlemd @mlemd --phase=%i`, `Type=notify`, `SurviveFinalKillSignal=yes`, `Slice=system.slice`, after the display manager and `getty@tty1.service`, before `systemd-%i.service` | `systemctl enable mlem-shutdown@reboot mlem-shutdown@poweroff mlem-shutdown@halt mlem-shutdown@kexec`, each wanted by its target |
+
+The `reboot`, `poweroff` and `update` scenarios boot with them *(VM)*. `/usr/lib/mlem/mlem-renderer` has to be in the real root as well as in the initramfs: the splash on the way down starts it from there.
 
 ## The mkinitcpio hook
 

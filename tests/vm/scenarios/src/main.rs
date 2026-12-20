@@ -33,6 +33,8 @@
 //! log LINE                  after journal or mlem-log, one for each line of the
 //!                           boot's journal, or of mlem.service's
 //! logged                    the end of those
+//! sent HEX                  after send: what Plymouth's socket answered
+//! systemctl ARGUMENTS       after systemctl: it has been started
 //! error TEXT                a command failed
 //! ```
 //!
@@ -44,14 +46,18 @@
 //! after tabs, `modprobe MODULE`, `cat PATH`, `watch-record`, and
 //! `stall WHEN NAME MS`: when a process WHEN starts (`now` for at once),
 //! stop the process NAME for MS milliseconds (docs/development/testing.md,
-//! `stall`). It is static, so that it goes on after the switch to the real
+//! `stall`); from M5 on, `send HEX`, which writes the bytes to Plymouth's
+//! socket as one packet, as systemd does, and `systemctl ARGUMENTS`, for
+//! `reboot` and `poweroff`, which does not wait. It is static, so that it goes on after the switch to the real
 //! root, when the initramfs's libraries are gone.
 
 mod port;
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::linux::net::SocketAddrExt;
 use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::Duration;
@@ -221,8 +227,31 @@ fn obey(port: &Port, command: &str) -> Result<()> {
             });
             Ok(())
         }
+        ("send", bytes) => {
+            let bytes = from_hex(bytes);
+            let address = std::os::unix::net::SocketAddr::from_abstract_name(b"/org/freedesktop/plymouthd")?;
+            let mut stream =
+                std::os::unix::net::UnixStream::connect_addr(&address).context("connecting to Plymouth's socket")?;
+            stream.write_all(&bytes)?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            // An answer to each request: ACK, or NAK, one byte each.
+            let mut answer = vec![0; 64];
+            let read = stream.read(&mut answer).unwrap_or(0);
+            port.say(&format!("sent {}", hex(&answer[..read])));
+            Ok(())
+        }
+        ("systemctl", arguments) => {
+            // `reboot` does not come back: the agent's end is near.
+            Command::new("systemctl").args(arguments.split(' ')).spawn().context("running systemctl")?;
+            port.say(&format!("systemctl {arguments}"));
+            Ok(())
+        }
         _ => bail!("no such command"),
     }
+}
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect()
 }
 
 /// The VT in front (`VT_GETSTATE`), and whether it is in graphics mode (`KDGETMODE`).
