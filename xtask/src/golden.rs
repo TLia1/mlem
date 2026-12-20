@@ -7,10 +7,15 @@
 //!
 //! The pictures are the test VM's: its Catnip theme's handoff picture,
 //! with soft edges, and a firmware logo in `tests/golden/bridge`.
+//!
+//! Then the bundled themes, drawn by `mlem-preview --screenshot` with the
+//! renderer's own code, against `tests/golden/themes`: every moment of the
+//! made-up boot at the VM's size, and the boot and the prompt at two more.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 
 use anyhow::{Context, Result, bail};
 use mlem_core::handoff::{self, Bgrt, Bridge, Facts, PictureRef, PictureSource, Placed, Rect, Source, Variable};
@@ -173,6 +178,7 @@ pub fn run(update: bool) -> Result<()> {
         }
     }
     failed.extend(against_catnip(&pictures)?);
+    failed.extend(themes(update)?);
     if !failed.is_empty() {
         bail!("golden images:\n  {}", failed.join("\n  "));
     }
@@ -248,6 +254,69 @@ fn against_catnip(pictures: &Pictures) -> Result<Vec<String>> {
             failed.push(format!("catnip {name}: {differ} pixels differ ({} and {})", png.display(), actual.display()));
         } else {
             eprintln!("xtask: golden: Catnip's {name} frame and Mlem's: the same, {}", bridge.describe());
+        }
+    }
+    Ok(failed)
+}
+
+/// The themes in `themes/`.
+const THEMES: [&str; 3] = ["default", "minimal", "rise"];
+/// `mlem-preview --moment`.
+const MOMENTS: [&str; 8] = ["boot", "prompt", "wrong", "checking", "messages", "update", "shutdown", "reboot"];
+/// Two more sizes, for the moments that are laid out the most.
+const OTHER_SIZES: [((u32, u32), [&str; 2]); 2] =
+    [((1920, 1080), ["boot", "prompt"]), ((3840, 2160), ["boot", "prompt"])];
+
+fn themes(update: bool) -> Result<Vec<String>> {
+    crate::run(&mut crate::cargo_command(&["build", "--quiet", "--package", "mlem-preview"]))?;
+    let preview = target_dir().join("debug/mlem-preview");
+    let folder = root().join("tests/golden/themes");
+    let drawn = target_dir().join("golden/themes");
+    fs::create_dir_all(&folder)?;
+    fs::create_dir_all(&drawn)?;
+    let mut cases = Vec::new();
+    for theme in THEMES {
+        cases.extend(MOMENTS.iter().map(|moment| (theme, SCREEN, *moment)));
+        for (size, moments) in OTHER_SIZES {
+            cases.extend(moments.iter().map(|moment| (theme, size, *moment)));
+        }
+    }
+    // One preview a core: a picture of 3840x2160 takes seconds unoptimised.
+    let cores = thread::available_parallelism().map_or(4, usize::from);
+    let mut results = Vec::new();
+    for chunk in cases.chunks(cores) {
+        let shots: Vec<_> = chunk
+            .iter()
+            .map(|&(theme, (width, height), moment)| {
+                let name = format!("{theme}-{width}x{height}-{moment}");
+                let file = drawn.join(format!("{name}.png"));
+                let mut cmd = Command::new(&preview);
+                cmd.arg(root().join("themes").join(theme));
+                cmd.args(["--size", &format!("{width}x{height}"), "--moment", moment, "--screenshot"]).arg(&file);
+                (name, file, thread::spawn(move || cmd.output()))
+            })
+            .collect();
+        for (name, file, shot) in shots {
+            let output = shot.join().map_err(|_| anyhow::anyhow!("a thread ended badly"))??;
+            results.push((name, file, output));
+        }
+    }
+    let mut failed = Vec::new();
+    for (name, file, output) in results {
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            failed.push(format!("{name}: mlem-preview failed: {}", said.trim()));
+            continue;
+        }
+        let path = folder.join(format!("{name}.png"));
+        if update {
+            fs::copy(&file, &path).with_context(|| format!("writing {}", path.display()))?;
+            eprintln!("xtask: golden: wrote {}", path.display());
+            continue;
+        }
+        match (load(&path), load(&file)) {
+            (Ok(stored), Ok(now)) if stored == now => eprintln!("xtask: golden: {name}: the same"),
+            _ => failed.push(format!("{name}: not as {} (drawn now: {})", path.display(), file.display())),
         }
     }
     Ok(failed)

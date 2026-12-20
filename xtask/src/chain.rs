@@ -175,6 +175,8 @@ pub struct Output {
     /// When its first frame was committed, on the VM's clock, and whether
     /// it was a mode-set.
     pub first_frame: Option<(f64, bool)>,
+    /// When it first showed a frame of the theme, on the VM's clock.
+    pub theme: Option<f64>,
 }
 
 /// What `mlemd`'s journal says of outputs and of the bridge frame.
@@ -208,6 +210,12 @@ impl MlemLog {
                 }
                 continue;
             }
+            if rest == "the theme" {
+                if let Some(output) = out.outputs.get_mut(&id) {
+                    output.theme.get_or_insert(at);
+                }
+                continue;
+            }
             // `Virtual-1 1920x1080@75, dark on dri/card1`
             let Some((head, card)) = rest.rsplit_once(" on ") else { continue };
             let mut words = head.split(", ");
@@ -223,6 +231,7 @@ impl MlemLog {
                     simple: flags.contains(&"simpledrm"),
                     card: card.to_owned(),
                     first_frame: None,
+                    theme: None,
                 },
             );
         }
@@ -232,6 +241,12 @@ impl MlemLog {
     /// The first output of the real driver, which the firmware left dark.
     pub fn real(&self) -> Option<(u32, &Output)> {
         self.outputs.iter().find(|(_, output)| !output.simple).map(|(id, output)| (*id, output))
+    }
+
+    /// When the theme was first on screen, on any output: the bridge frame
+    /// is only there until then.
+    pub fn theme(&self) -> Option<f64> {
+        self.outputs.values().filter_map(|output| output.theme).reduce(f64::min)
     }
 
     /// Rule 1 of docs/design/handoff.md: no lit output of a real driver got
@@ -386,6 +401,8 @@ mod tests {
 [    0.800000] archlinux mlemd[97]: bridge frame: Catnip's: #1e1e2e, in 1280x800
 [    0.830112] archlinux mlemd[97]: output 1: Virtual-1 1280x800@75, dark on dri/card1
 [    0.894170] archlinux mlemd[97]: output 1: first frame, framebuffer 44, with a mode-set
+[    0.910000] archlinux mlemd[97]: output 1: the theme
+[    1.500000] archlinux mlemd[97]: output 1: the theme
 ";
         let parsed = MlemLog::parse(log);
         assert_eq!(parsed.outputs.len(), 2);
@@ -393,6 +410,7 @@ mod tests {
         assert_eq!((id, real.size, real.lit, real.first_frame), (1, (1280, 800), false, Some((0.894170, true))));
         assert!(parsed.outputs[&0].simple && parsed.outputs[&0].lit);
         assert_eq!(parsed.bridge, ["Catnip's: #1e1e2e, in 1280x800"]);
+        assert_eq!(parsed.theme(), Some(0.91));
         parsed.check_no_mode_set().unwrap();
     }
 

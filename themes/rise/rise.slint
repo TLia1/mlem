@@ -1,0 +1,71 @@
+// Starts from the bridge frame: its first frame is the bridge frame, and the
+// picture rises from where it is while a pulse appears below it. A prompt
+// comes under the picture.
+
+import { Frames, Mlem, PromptKind } from "@mlem";
+import { BridgeLogo, Logo, Messages, PromptCard, Sequence, Style } from "@mlem-widgets";
+
+export component Splash inherits Window {
+    // When the bridge frame has no picture.
+    in property <image> mark;
+    in property <Frames> pulse;
+    // How far the picture rises.
+    in property <length> rise: 72px;
+    in property <duration> time: 700ms;
+
+    background: Mlem.bridge.color;
+
+    property <bool> asking: Mlem.prompt.kind != PromptKind.none;
+    property <bool> has-logo: Mlem.bridge.has-image;
+    // Where the picture starts.
+    property <length> logo-x: root.has-logo ? Mlem.bridge.rect.x : (root.width - own.width) / 2;
+    property <length> logo-y: root.has-logo ? Mlem.bridge.rect.y : (root.height - own.height) / 2;
+    property <length> logo-height: root.has-logo ? Mlem.bridge.rect.height : own.height;
+    property <bool> risen;
+    // How far it has risen: 0 to 1.
+    property <float> up: root.risen ? 1 : 0;
+    animate up { duration: root.time; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+
+    // After the first frame: what `init` sets is no change that Slint
+    // animates.
+    Timer {
+        interval: 1ms;
+        running: !root.risen;
+        triggered => {
+            root.risen = true;
+        }
+    }
+
+    BridgeLogo {
+        y: root.logo-y - root.up * root.rise;
+    }
+
+    own := Logo {
+        visible: !root.has-logo;
+        source: root.mark;
+        x: root.logo-x;
+        y: root.logo-y - root.up * root.rise;
+        opacity: root.up;
+    }
+
+    Sequence {
+        frames: root.pulse;
+        running: !root.asking;
+        x: (root.width - self.width) / 2;
+        y: root.logo-y + root.logo-height - root.rise + 40px;
+        opacity: root.asking ? 0 : root.up;
+    }
+
+    PromptCard {
+        x: (root.width - self.width) / 2;
+        y: root.logo-y + root.logo-height - root.rise + 32px;
+        width: min(root.width - 64px, 520px);
+        field-width: min(self.width, 360px);
+    }
+
+    Messages {
+        x: 32px;
+        y: root.height - self.height - 32px;
+        width: root.width - 64px;
+    }
+}

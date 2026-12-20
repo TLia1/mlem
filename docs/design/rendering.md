@@ -31,6 +31,14 @@ The theme's logical pixels are the same as Catnip's: one logical pixel is 1 phys
 
 It is shown when a password request is open and the renderer is not ready within 300 ms, when the renderer has failed twice, and with `mlem.theme=plain`. When the renderer becomes ready, the theme takes over with what has been typed so far.
 
+How the two hand over, as M4 wrote it:
+
+- The renderer starts when `mlemd` first holds the screen, and is told every change of state from then on, also while another program has the screen.
+- An output has one look at a time: untouched, plain or theme. The first theme frame on an output that does not show the bridge frame is shown whole, and so is the first after the plain look or another program drew there. A frame that belongs to the entry is declined on such an output: the entry assumes the bridge frame under it.
+- The entry plays once. An output that comes after it has begun, such as the real driver's in the place of `simpledrm`'s, shows the whole theme with its first frame: it is the same screen, and the entry again would take the picture back to the bridge frame *(VM)*. While the renderer is ready, `mlemd` lights such an output with that frame, not with the bridge frame.
+- A renderer that ends or stops answering is started once more, without the entry: its first frame is the whole theme. If that one fails too, the plain look draws every output that the theme had, and stays.
+- When the screen comes back after another program had it, each output that showed the theme is shown again from the memory file, without waiting for the renderer.
+
 The plain look is to Mlem what the text greeter is to Mrrp: the floor that everything else can fall back to, and the first thing to be written (M1).
 
 What M1 drew, in the VM:
@@ -49,12 +57,22 @@ What M1 drew, in the VM:
 
 ## Loading a theme
 
-1. The renderer receives the bundle's descriptor, unpacks the theme into a private `tmpfs` in a mount namespace of its own, and then closes the sandbox, which allows reading that folder and nothing else.
-2. It writes a root file that places the bridge frame below the theme and the theme in a wrapper whose opacity Mlem controls, then compiles it with `slint_interpreter::Compiler`, with `@mlem` and `@mlem-widgets` served from memory. Translations are put into each `@tr()` as the file is read, as in Mrrp.
-3. Each output gets its own instance. Globals belong to an instance, so every change of state is set on each one.
-4. It sends `Ready`, and the theme's entry begins: by default a fade over the bridge frame, or the theme's own if it says `entry = "own"`.
+1. `mlemd` starts the renderer from a descriptor of its program, which it opened at its own start, with the socket and the bundle as descriptors 3 and 4. The program is static: after the switch to the real root, a new renderer still starts from the initramfs that is gone.
+2. The renderer unpacks the theme into a private `tmpfs` in a mount namespace of its own, and then closes the sandbox, which allows reading that folder and nothing else.
+3. It compiles the theme with `slint_interpreter::Compiler`, with `@mlem` and `@mlem-widgets` served from memory, and sets the options as properties of the theme's component. Translations are put into each `@tr()` as the file is read, as in Mrrp.
+4. Each output gets its own instance. Globals belong to an instance, so every change of state is set on each one.
+5. It sends `Ready`, and the theme's entry begins: by default a fade over the bridge frame, or the theme's own if it says `entry = "own"`.
 
-Reading and compiling a theme took Mrrp 21 to 78 ms *(Mrrp, VM)*. At boot this costs nothing that can be seen, since the screen shows the bridge frame meanwhile.
+Reading and compiling a theme took Mrrp 21 to 78 ms *(Mrrp, VM)*. Mlem's renderer loads the default theme in 39 to 46 ms, and is ready 54 to 64 ms after its start; one started again loads it in 9 to 10 ms and is ready in 13 to 29 ms *(VM)*. At boot this costs nothing that can be seen, since the screen shows the bridge frame meanwhile.
+
+Planned and built differently:
+
+| Decision | Why | Rejected |
+| --- | --- | --- |
+| The entry's fade is done in Rust, not by a wrapper in a root file | The theme draws into its own frame; each frame of the fade mixes it with the bridge frame. A wrapper that inherits from the theme hides the theme's options *(Mrrp)* | A generated root file with an opacity |
+| The theme's clock stands still until the entry | A theme that starts an animation when it is created starts it with its entry, however long its pictures took to prepare | Animations that are half over at the first frame |
+| The renderer waits for `show_after` and, on `simpledrm`, for `gpu_wait` before the entry; a prompt makes it enter at once | No fade is wasted on an output that the real driver will replace; a question is never kept waiting | The entry at `Ready` |
+| The last frame of the entry says that it is the theme's own | `mlemd` then knows that the output shows the theme, also if it declined the frames before | An extra message |
 
 ## Performance targets
 
@@ -71,5 +89,7 @@ Reading and compiling a theme took Mrrp 21 to 78 ms *(Mrrp, VM)*. At boot this c
 | The renderer's private memory, one 1080p output | under 40,000 kB |
 
 Memory matters less than for Mrrp, since all of Mlem is gone once the boot is over.
+
+What M4 measured with a theme: the renderer is ready 54 to 64 ms after its own start *(VM)*. Mlem's hook adds 7.8 MiB to the laptop's compressed initramfs, Plymouth's 3.8 MiB (`cargo xtask size`, *laptop's configuration*): the size target is not met, and is open in [the design's questions](README.md#what-has-to-be-tried-first).
 
 With the plain look in the VM (M1), `mlemd` is ready 16 ms after it starts, draws the prompt 18 to 35 ms after the request, a mode-set included, and has 2,992 kB of private memory with the prompt on a 1080p output *(VM)*. Its binary is 769 KB.

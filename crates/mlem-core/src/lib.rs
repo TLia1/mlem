@@ -7,7 +7,9 @@
 //! M1 has the state machine with the plain look's events, the ask files,
 //! the kernel's uevents, the bundle's format and the passphrase's buffer.
 //! M2 adds Plymouth's protocol and its command; M3 the bridge frame, with
-//! Catnip's variable, the firmware's logo and the handoff record.
+//! Catnip's variable, the firmware's logo and the handoff record. M4 the
+//! messages to and from the renderer, `theme.toml`, and the renderer's
+//! place in the state machine.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +21,7 @@ pub mod handoff;
 pub mod picture;
 pub mod plain;
 pub mod plymouth;
+pub mod renderer;
 pub mod secret;
 pub mod sha256;
 pub mod splash;

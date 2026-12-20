@@ -8,6 +8,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+clap.workspace = true
+image.workspace = true
+mlem-core.workspace = true
+mlem-theme.workspace = true
+slint.workspace = true
+softbuffer.workspace = true
+winit.workspace = true
 
 [lints]
 workspace = true

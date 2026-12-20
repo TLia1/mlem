@@ -1,9 +1,9 @@
 //! `cargo xtask`: run Mlem in a virtual machine, and check the code.
 //!
 //! ```text
-//! cargo xtask vm    [--shell] [--window] [--no-catnip] [--gpu DEVICE] [--film] [--fresh]
+//! cargo xtask vm    [--shell] [--window] [--no-catnip] [--gpu DEVICE] [--film] [--fresh] [--theme NAME]
 //! cargo xtask probe [--gpu DEVICE…] [QUESTION…]
-//! cargo xtask test  [--gpu DEVICE] [SCENARIO…]
+//! cargo xtask test  [--gpu DEVICE] [--theme NAME…] [SCENARIO…]
 //! cargo xtask record
 //! cargo xtask golden [--update]
 //! cargo xtask lint
@@ -25,6 +25,7 @@ mod probe;
 mod record;
 mod scenarios;
 mod setup;
+mod size;
 mod vm;
 
 use std::path::{Path, PathBuf};
@@ -73,6 +74,9 @@ enum Cli {
     /// rustfmt check, Clippy (warnings denied), `deps`, and no absolute
     /// path in mlemd.
     Lint,
+    /// Build this computer's initramfs without a splash, with Plymouth and
+    /// with Mlem, as a normal user, and compare what each hook adds.
+    Size,
     /// Check that nothing but a short list of crates ends up in mlemd.
     Deps,
 }
@@ -101,6 +105,10 @@ struct VmArgs {
     /// More for the kernel's command line, such as `systemd.log_level=debug`.
     #[arg(long, value_name = "ARGUMENTS")]
     append: Option<String>,
+    /// The theme: a folder of `themes`, `default` (built into the
+    /// renderer), or `plain` for no renderer at all.
+    #[arg(long, value_name = "NAME", default_value = "default")]
+    theme: String,
 }
 
 #[derive(Debug, Args)]
@@ -118,6 +126,9 @@ struct TestArgs {
     /// The graphics card, for all but no-gpu.
     #[arg(long, value_enum, default_value_t = Gpu::VirtioVga)]
     gpu: Gpu,
+    /// The themes to run them with, each in turn [default: default].
+    #[arg(long, value_name = "NAME")]
+    theme: Vec<String>,
     /// The scenarios to run [default: all].
     #[arg(value_enum)]
     scenarios: Vec<scenarios::Scenario>,
@@ -171,6 +182,7 @@ fn main() -> ExitCode {
         Cli::Test(args) => scenarios::run(&args),
         Cli::Record => record::run(),
         Cli::Golden { update } => golden::run(update),
+        Cli::Size => size::run(),
         Cli::Lint => lint(),
         Cli::Deps => deps::check(),
     };

@@ -1,0 +1,12 @@
+# Mlem's default theme: the bridge frame, with a spinner under its picture
+# and the prompt below that. It is built into the renderer, and draws the
+# phases that another theme leaves out (docs/design/themes.md).
+
+[theme]
+name = "Mlem"
+api = 1
+slint = "1.19"
+entry = "theme.slint"
+
+[transitions]
+entry = "fade 400ms"

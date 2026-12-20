@@ -14,12 +14,18 @@ use anyhow::{Result, bail};
 use crate::root;
 
 const CRATES: &[&str] = &["crates/mlemd/src", "crates/mlem-sys/src"];
+/// The renderer's part of `mlem-sys`, which `mlemd` never calls: the
+/// renderer is started afresh in whichever root there is.
+const RENDERER_ONLY: &[&str] = &["crates/mlem-sys/src/sandbox.rs", "crates/mlem-sys/src/filter.rs"];
 const FOLDERS: &[&str] = &["\"/dev/", "\"/sys/", "\"/run/", "\"/proc/"];
 
 pub fn check() -> Result<()> {
     let mut found = Vec::new();
     for dir in CRATES {
         for file in rust_files(&root().join(dir))? {
+            if RENDERER_ONLY.iter().any(|only| file == root().join(only)) {
+                continue;
+            }
             let text = fs::read_to_string(&file)?;
             found.extend(absolute_paths(&text).into_iter().map(|(line, text)| {
                 let file = file.strip_prefix(root()).unwrap_or(&file).display().to_string();

@@ -174,6 +174,25 @@ impl<'a> Section<'a> {
         }
     }
 
+    /// Goes through the table `key`, whose entries are tables with names of
+    /// their own, such as `[images]` in a theme's file.
+    pub fn tables(&mut self, key: &'static str, mut read: impl FnMut(&str, &mut Section<'_>)) {
+        let Some(value) = self.look_up(key) else { return };
+        let entries = match table(value) {
+            Ok(entries) => entries,
+            Err(mistake) => return self.report(key, mistake),
+        };
+        for (name, value) in entries {
+            match table(value) {
+                Ok(inner) => {
+                    let prefix = format!("{}{key}.{}.", self.prefix, name.get_ref());
+                    Section::read_all(self.source, prefix, inner, self.problems, |s| read(name.get_ref(), s));
+                }
+                Err(mistake) => self.report(&format!("{key}.{}", name.get_ref()), mistake),
+            }
+        }
+    }
+
     fn look_up(&mut self, key: &'static str) -> Option<&'a Spanned<DeValue<'a>>> {
         self.known.push(key);
         self.table.iter().find(|(name, _)| name.get_ref() == key).map(|(_, value)| value)

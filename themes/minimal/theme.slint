@@ -1,0 +1,65 @@
+// As little as can be: a colour, a line along the bottom that fills as the
+// boot goes on, and a field in the middle when a passphrase is wanted.
+
+import { Mlem, PromptKind } from "@mlem";
+import { CapsLockHint, Messages, PassphraseField, ProgressBar, Spinner, Style } from "@mlem-widgets";
+
+export component Splash inherits Window {
+    in property <color> backdrop;
+    in property <color> accent;
+
+    background: root.backdrop;
+
+    property <bool> asking: Mlem.prompt.kind != PromptKind.none;
+
+    init => {
+        Style.accent = root.accent;
+    }
+
+    // How far the boot has come, or, without earlier boots, a small spinner.
+    if Mlem.progress-known: ProgressBar {
+        x: 0;
+        y: root.height - self.height;
+        width: root.width;
+        height: 3px;
+        ink: root.accent;
+    }
+
+    if !Mlem.progress-known && !root.asking: Spinner {
+        x: root.width - self.width - 32px;
+        y: root.height - self.height - 32px;
+        size: 20px;
+        thickness: 2px;
+        ink: root.accent;
+    }
+
+    if root.asking: VerticalLayout {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(root.width - 64px, 360px);
+        // Else it is as high as the window, and the text takes what is left.
+        height: self.preferred-height;
+        spacing: 14px;
+        Text {
+            text: Mlem.prompt.target != "" ? Mlem.prompt.target : Mlem.prompt.message;
+            color: Style.ink;
+            // The disk's name, as large as the plain look draws it.
+            font-size: Style.title-size;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        PassphraseField {
+            border: Mlem.prompt.failed > 0 && !Mlem.prompt.checking ? Style.alarm : root.accent;
+        }
+        CapsLockHint {
+            horizontal-alignment: center;
+        }
+    }
+
+    Messages {
+        x: 32px;
+        y: root.height - self.height - 32px;
+        width: root.width - 64px;
+        most: 2;
+    }
+}

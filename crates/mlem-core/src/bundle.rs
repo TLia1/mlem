@@ -41,6 +41,10 @@ pub mod names {
     /// Catnip's handoff pictures, decoded (`Picture::to_bundle`), each
     /// named by the SHA-256 of its file in hex after this.
     pub const HANDOFF: &str = "handoff/";
+    /// A theme's files, by their paths in its folder after `themes/NAME/`:
+    /// those that `theme.toml` names, and the `.slint` files (M4). The
+    /// default theme is in the renderer, and has none.
+    pub const THEMES: &str = "themes/";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

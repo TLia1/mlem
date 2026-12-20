@@ -76,6 +76,7 @@ pub fn run() -> Result<()> {
         vconsole: None,
         catnip_settings: String::new(),
         catnip_pictures: true,
+        theme: "plain".to_owned(),
     };
     let mut running = vm.prepare(&dir, false)?.start()?;
     let result = record(&mut running);

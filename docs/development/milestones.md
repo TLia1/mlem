@@ -128,6 +128,16 @@ The picture, from the firmware to the login screen.
 - Slint's CPU renderer scales pictures without smoothing *(Mrrp)*.
 - A wrapper component that inherits from the theme hides its options *(Mrrp)*; re-export instead.
 - landlock rules did not match files on a 9p share in Mrrp's VM. The renderer's folder is a `tmpfs` of its own, so this does not arise.
+- An output that comes after the renderer has started has to be given to it. The VM's `virtio-gpu` output comes 40 ms after `Ready`, and the theme never showed until it was *(VM)*.
+- Just before the switch to the real root, systemd sends `SIGTERM` and `SIGHUP` to every process but root's `@`-named ones. The renderer is not root after its sandbox, so it ignores both *(VM)*.
+- A killed renderer's socket closes before `mlemd` learns that the process has ended: either can come first.
+- An output that comes after the entry, as the real driver's does in `late-gpu`, must not play the entry again: the prompt went back to the bridge frame and faded in once more *(VM)*.
+- The entry's last frame has to say that it is the theme's own. Otherwise an output that declined the entry's frames never shows the theme.
+- Slint does not animate what `init` sets: it is the starting value. A theme that moves at its start sets the property from a `Timer` after the first frame, as `rise` does.
+- A `VerticalLayout` placed in the window without a height is as high as the window, and its text takes what is left.
+- `color` on a `Window` does not exist (`background` does), and `color` and `background` are taken by Slint's own elements: the parts call their colour `ink`.
+- Any change to `Mlem.prompt` redraws everything that reads it: the whole card, at each key.
+- The test firmware's logo is mostly `#ffffff`, a colour of the console's palette. A theme that moves it looks like console text to the camera. Counting colours instead of changed pixels hid the console's own white text in `kill-core`, `hang-core`, `no-quit` and `to-getty`; what works is to leave out pixels that the logo, moved up or down, explains *(VM)*.
 
 ## M5 · The whole boot
 

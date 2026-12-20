@@ -1,5 +1,6 @@
 //! The system calls of `mlemd` and the renderer: KMS, evdev, uevents, VTs, Plymouth's socket,
-//! `efivarfs`, memory files, signals and `mlock`.
+//! `efivarfs`, memory files, signals and `mlock`, the socket between the
+//! two, and the renderer's sandbox.
 //!
 //! The one crate with `unsafe` code. Each block carries a `// SAFETY:`
 //! comment (docs/development/README.md, "Build rules").
@@ -10,9 +11,11 @@
 //! switch to the real root (docs/design/architecture.md, "Across the switch
 //! to the real root").
 
+pub mod channel;
 pub mod clock;
 pub mod dir;
 pub mod efivar;
+pub mod filter;
 pub mod inotify;
 pub mod input;
 pub mod kms;
@@ -20,6 +23,8 @@ pub mod memory;
 pub mod notify;
 pub mod poller;
 pub mod process;
+pub mod sandbox;
+pub mod shared;
 pub mod signals;
 pub mod socket;
 pub mod uevent;

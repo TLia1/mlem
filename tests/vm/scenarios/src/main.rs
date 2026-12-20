@@ -14,6 +14,7 @@
 //! gone FILE                 it went
 //! real-root                 PID 1 is in the real root, and so is the agent
 //! mlemd PID                 after kill-mlemd, stop-mlemd and find-mlemd
+//! renderer PID              after kill-renderer and stop-renderer
 //! memory PRIVATE RSS        after mlemd-memory: its private memory and its RSS, in kB
 //! leds NAME caps_lock=B num_lock=B   after leds, for each keyboard
 //! show KEY=VALUE            after show-mlem or show UNIT, one line for each property
@@ -35,7 +36,8 @@
 //! error TEXT                a command failed
 //! ```
 //!
-//! and does what xtask says: `kill-mlemd`, `stop-mlemd`, `find-mlemd`, `mlemd-memory`,
+//! and does what xtask says: `kill-mlemd`, `stop-mlemd`, `find-mlemd`,
+//! `kill-renderer`, `stop-renderer`, `mlemd-memory`,
 //! `leds`, `show-mlem`, `show UNIT`, `ask ID`, `journal`, `mlem-log`, `vt`,
 //! `release-quit` (plymouth-quit.service may go on: the VM's generator holds
 //! it until then), `run ID ARGUMENTS`, with the arguments of `plymouth`
@@ -96,6 +98,8 @@ fn obey(port: &Port, command: &str) -> Result<()> {
     match command.split_once(' ').unwrap_or((command, "")) {
         ("kill-mlemd", _) => signal_mlemd(port, Signal::KILL),
         ("stop-mlemd", _) => signal_mlemd(port, Signal::STOP),
+        ("kill-renderer", _) => signal_renderer(port, Signal::KILL),
+        ("stop-renderer", _) => signal_renderer(port, Signal::STOP),
         ("find-mlemd", _) => {
             port.say(&format!("mlemd {}", find_mlemd()?));
             Ok(())
@@ -251,6 +255,13 @@ fn signal_mlemd(port: &Port, signal: Signal) -> Result<()> {
     let pid = find_mlemd()?;
     rustix::process::kill_process(Pid::from_raw(pid).context("PID 0")?, signal)?;
     port.say(&format!("mlemd {pid}"));
+    Ok(())
+}
+
+fn signal_renderer(port: &Port, signal: Signal) -> Result<()> {
+    let pid = find("mlem-renderer").context("no process @mlem-renderer")?;
+    rustix::process::kill_process(Pid::from_raw(pid).context("PID 0")?, signal)?;
+    port.say(&format!("renderer {pid}"));
     Ok(())
 }
 

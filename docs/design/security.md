@@ -28,9 +28,22 @@ The renderer opens what it needs, then gives up the rest, before it reads the th
 2. It enters a mount namespace of its own, mounts a small `tmpfs`, unpacks the theme there, and makes the mount read-only.
 3. It changes to a user and group ID of its own, which need no entry in `/etc/passwd`, and checks that it cannot change back.
 4. **landlock** allows reading the theme's folder and nothing else, no TCP, no abstract sockets, and no signals to other programs.
-5. **seccomp** allows a short list of system calls: memory, time, the socket it has, `futex`, `exit`. No `open`, no `socket`, no `execve`. All else fails with `ENOSYS`, so that a library that tries something new falls back instead of crashing, and the kernel logs each refusal.
+5. **seccomp** allows a short list of system calls: memory, time, the socket it has, reading files, `futex`, `exit`. No `socket`, no `execve`, no `mount`. All else fails with `ENOSYS`, so that a library that tries something new falls back instead of crashing, and the kernel logs each refusal.
 
 Everything the theme needs is in its folder or comes over the socket, so the list can be this short. It is short enough to be read in full in `crates/mlem-renderer/src/sandbox.rs`.
+
+As M4 built it:
+
+- The renderer starts with the socket as descriptor 3 and the bundle as 4. The memory files come later, over the socket. It dies with `mlemd` (`PR_SET_PDEATHSIG`), and ignores `SIGTERM` and `SIGHUP`: just before the switch to the real root, systemd sends them to every process but root's, and the renderer is no longer root *(VM)*.
+- The `tmpfs` goes over `/run`, which every initramfs has, and the theme is unpacked to `/run/themes/NAME`, at most 48 MiB. The bundle's descriptor is closed before the mount is made read-only.
+- Its user and group are 61874. Run by anybody but root, as in the tests and the previewer, it gets a user namespace instead and keeps its user.
+- Landlock comes before the theme is read, the list of system calls after the theme is compiled and before its first frame.
+
+| Decision | Why | Rejected |
+| --- | --- | --- |
+| `openat` stays on the list; landlock decides which files | Slint reads a picture when it is first drawn, after the list is in force. Landlock allows only the theme's folder, read-only | Every picture read before the list, which costs memory for pictures never shown |
+| The theme is unpacked from the bundle, not read where it lies | Landlock did not match files on the VM's `9p` mount *(VM)*; a `tmpfs` of its own is the same everywhere | Landlock rules for the initramfs's own files |
+| A refusal returns `ENOSYS` and is logged by the kernel | A library that tries something new falls back instead of crashing. The default theme makes one refusal at its start, a `prctl` *(VM)* | `SIGSYS`, which kills the renderer |
 
 ## mlemd
 

@@ -37,8 +37,8 @@ Together they cover what the eye sees. A phone filming at 240 frames per second 
 | `caps-lock` | The theme is told, and the keyboard's light is right |
 | `kill-core` | `kill -9` on `mlemd` during a prompt: the console prompt can be read and typed into within 1 s |
 | `hang-core` | `mlemd` stopped during a prompt: the watchdog ends it, and the console prompt follows |
-| `kill-renderer`, `hang-renderer` | The plain look takes over within 300 ms, then a new renderer, with the characters typed so far |
-| `broken-theme` | The default theme, the bundle's hook saying why, and the boot unchanged otherwise |
+| `kill-renderer`, `hang-renderer` | The plain look takes over within 300 ms, or the new renderer is quicker; then the theme, with the characters typed so far |
+| `broken-theme` | The default theme, the bundle's hook saying why, and the boot unchanged otherwise. Its theme is `tests/vm/themes/broken` |
 | `switch-root` | Mlem draws and takes keys after the switch, `systemctl status mlem` shows it active, and its renderer can be started again from the deleted initramfs (M4) |
 | `late-gpu` | The real driver is loaded seconds after `mlemd` starts: the picture is the same before and after, and a prompt half typed stays |
 | `no-gpu` | No graphics card (`--gpu none`, QEMU with `-nodefaults` and no display device): no splash, and the console prompt works |
@@ -80,6 +80,14 @@ The VM boots as a real machine does: OVMF, then Catnip from an ESP image, then t
 - In the real root, the VM's generator, `tests/vm/etc/systemd/system-generators/mlem-vm`, makes it look as if Mlem's package were installed and Plymouth's not: Plymouth's units masked, Mlem's from `packaging/systemd` enabled as their `[Install]` says, and the run's `mlem` mounted on `/usr/bin/plymouth`. A scenario holds `plymouth-quit.service` until it says `release-quit`, and leaves `mlem-quit-late.service` out, except `no-quit`. For `to-mrrp`, `stall` and `hundred-boots` it makes the host's Mrrp the display manager; the setup copies Mrrp's PAM files and the fonts' configuration from the host's `/etc` when Mrrp is installed.
 - `cargo xtask record` boots with Plymouth instead, and the recorder, `tests/vm/recorder`, stands between Plymouth's socket and everybody who connects to it, and writes down what each side sends: `tests/recordings/plymouth` ([its README](../../tests/recordings/README.md)).
 - The probes talk to xtask through a virtio serial port, `mlem.probe`, and the monitor writes to another, `mlem.monitor`. A probe can wait at a step while xtask looks at the screen or types.
+- From M4 the VM boots with the default theme, packed into the bundle as `splash.theme` says. `cargo xtask vm --theme NAME` and `cargo xtask test --theme NAME …` take another, from `themes/` or `tests/vm/themes`; with several, each scenario runs once in each, in folders of their own. `plain` is the plain look alone, which `probe` and `record` use, and which the scenarios about the bridge frame (`catnip-*`, `no-catnip`, `mode-change`) have unless `--theme` says otherwise: they compare it with Catnip's frame pixel for pixel, until the prompt and after it, and a theme comes in over it as soon as there is a prompt. With a theme, they compare it until the theme's first frame, as mlemd's journal gives it, less 45 ms. In `to-mrrp`, which has the default theme, Mlem's last frame is the theme as it was when `deactivate` was answered, spinner and all, and it has to stay until the greeter's first frame; in the plain look it is the bridge frame. The camera knows a prompt by the plain look's text colour, which the three themes use for the disk's name.
+- The agent's `kill-renderer` and `stop-renderer` send `SIGKILL` or `SIGSTOP` to the renderer, and say its PID.
+
+What M4 measured, with each of the three themes:
+
+- The renderer loads the default theme in 39 to 46 ms, and is ready 54 to 64 ms after its start. Killed, a new one is ready 13 to 29 ms after, which is quicker than the plain look's 300 ms: the screen goes from one theme frame to the next *(VM)*.
+- The prompt is on screen 15 ms after the request with `rise`, whose entry is its own, and 390 to 560 ms after with the two that fade: the camera knows the prompt by its exact colours, which come at the end of the 400 ms fade *(VM)*.
+- `switch-root` kills the renderer in the real root: a new one, from the program of the initramfs that is gone, is ready 15 ms after *(VM)*.
 
 **Watch out**
 
@@ -90,7 +98,9 @@ The VM boots as a real machine does: OVMF, then Catnip from an ESP image, then t
 - OVMF picks 1280x800 for `virtio-vga` and `qxl`, but 1920x1080 for `bochs`, whatever `xres` and `yres` say.
 - QEMU's EDID offers a fixed list of modes and the preferred one. At 1920x1080 the list has no 1280x800, and a dark output of `virtio-gpu` could not be lit in OVMF's mode: hence `xres=1280,yres=800` *(VM)*.
 - OVMF prints `BdsDxe: loading Boot0002…` on the screen, below its logo, when it starts Catnip from the ESP. Catnip's handoff frame covers it. Without Catnip, the logo stays alone.
-- The firmware's logo has colours of the console's palette: a check for text that counts the logo's pixels fails at the first picture of the prompt *(VM)*.
+- The firmware's logo has colours of the console's palette: a check for text that counts the logo's pixels fails at the first picture of the prompt *(VM)*. A theme may move the logo, as `rise` does, so the check over the whole boot leaves out a pixel whose colour the handoff frame had in the same column, up to 240 rows away. Counting each colour beyond what the handoff frame had is not enough: the console's text after `mlemd` ends is white, as most of the logo is, and was not seen at all *(VM)*.
+- When a renderer is killed, `mlemd` sees its socket close before the process ends: the journal says `closed its socket`, and maybe never `has ended`.
+- Just before the switch to the real root, systemd sends `SIGTERM` and `SIGHUP` to every process, and spares only root's whose `argv[0]` starts with `@`. The renderer runs as its own user, so it ignores both *(VM)*.
 - The prompt can come a few milliseconds after `mlemd` has lit the real driver's output, before the camera has seen the bridge frame there. The bridge frame is on screen again once the prompt has gone.
 - Mrrp's programs are `mrrpd` and `mrrp-greeter`, in `/usr/lib/mrrp`; `stall` finds them by those names.
 - The camera is slower than the monitor: a picture that lasts less than 20 ms can be missed, and a picture still on its way can be taken for the one before. Look at the monitor's log beside the film.

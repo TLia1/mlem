@@ -6,7 +6,9 @@
 //! M1 has the plain look's events: outputs, the VT, keys, password
 //! requests, `SIGTERM`, and time. M2 adds Plymouth's socket
 //! (docs/design/compatibility.md, "The socket"). M3 adds outputs that show
-//! nothing, which are given the bridge frame (docs/design/handoff.md).
+//! nothing, which are given the bridge frame (docs/design/handoff.md). M4
+//! adds the renderer: which output shows its frames, and when the plain
+//! look takes over (docs/design/robustness.md).
 
 #[cfg(test)]
 mod tests;
@@ -52,6 +54,11 @@ pub const MAX_MESSAGES: usize = 8;
 /// request that names no process gets [`CHECKING`].
 pub const CHECKING_AT_MOST: Duration = Duration::from_secs(30);
 pub const CHECKING: Duration = Duration::from_secs(3);
+
+/// How long the plain look waits for a renderer that has been started
+/// before it shows what the renderer would: about what Slint takes to load
+/// a theme in the initramfs.
+pub const RENDERER_WAIT: Duration = Duration::from_millis(300);
 
 /// What happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +111,17 @@ pub enum Event {
     Terminate,
     /// A deadline from [`Splash::next_deadline`] has passed, or might have.
     Tick,
+    /// The renderer has loaded its theme, and has its outputs.
+    RendererReady,
+    /// The renderer has drawn a frame for that output, and waits until it is
+    /// shown. `entering` frames assume the bridge frame on screen before them.
+    RendererDrew {
+        output: OutputId,
+        entering: bool,
+    },
+    /// It has ended: it crashed, or `mlemd` killed it because it hung or
+    /// sent what it should not.
+    RendererGone,
 }
 
 /// What a key does to a prompt (docs/design/input.md, "Keys"). A character
@@ -176,6 +194,25 @@ pub enum Action {
     TakeBack,
     SwitchVt(u32),
     CtrlAltDelete,
+    /// Start the renderer, and tell it the outputs and the view. Without
+    /// `entry`, its first frame is the theme as it is after its entry: it
+    /// takes the place of one that failed.
+    StartRenderer {
+        entry: bool,
+    },
+    StopRenderer,
+    /// What the renderer should show now.
+    Tell(View),
+    /// Copy the renderer's frame of the output to the screen and commit it:
+    /// all of it with `whole`, else what changed.
+    Show {
+        output: OutputId,
+        whole: bool,
+    },
+    /// The renderer may draw that output's next frame.
+    Shown {
+        output: OutputId,
+    },
     Exit,
 }
 
@@ -260,12 +297,73 @@ enum Display {
 #[derive(Debug)]
 struct Output {
     id: OutputId,
-    /// The view last drawn on it; None before Mlem's first frame there.
+    /// The view last drawn on it in the plain look; None before Mlem's first
+    /// frame there, and while it shows the theme.
     drawn: Option<View>,
     /// A frame is on its way to the screen.
     flipping: bool,
     /// It showed nothing when it came: it needs a frame, even an empty one.
     dark: bool,
+    look: Look,
+    /// The renderer has drawn a frame for it, which waits to be shown;
+    /// `true` if it is one of the entry's.
+    frame: Option<bool>,
+    /// The frame on its way is the renderer's, which is told when it is shown.
+    acknowledge: bool,
+    /// Somebody else drew on it: the theme's frame is copied whole again,
+    /// from the renderer's memory, even if the renderer has drawn nothing new.
+    stale: bool,
+}
+
+/// What Mlem last put on an output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Nothing: it shows what was there before Mlem.
+    Untouched,
+    Plain,
+    Theme,
+}
+
+impl Output {
+    fn new(id: OutputId) -> Self {
+        Self {
+            id,
+            drawn: None,
+            flipping: false,
+            dark: false,
+            look: Look::Untouched,
+            frame: None,
+            acknowledge: false,
+            stale: false,
+        }
+    }
+
+    /// What it shows is the bridge frame, from before Mlem or Mlem's own.
+    fn shows_bridge(&self) -> bool {
+        match self.look {
+            Look::Untouched => true,
+            Look::Plain => self.drawn.as_ref().is_none_or(View::is_empty),
+            Look::Theme => false,
+        }
+    }
+}
+
+/// The renderer, as far as the splash is concerned (docs/design/robustness.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Renderer {
+    /// There is none: `mlem.theme=plain`, or it failed twice.
+    Off,
+    /// It starts when Mlem first holds the display.
+    NotYet,
+    /// Started at `since`; until `waited`, the plain look waits for it.
+    Starting {
+        since: Time,
+        restarted: bool,
+        waited: bool,
+    },
+    Ready {
+        restarted: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -310,6 +408,9 @@ pub struct Splash {
     /// [`Action::Deactivate`] kept the buffers, which [`Action::Close`] or
     /// [`Action::Hold`] has not taken care of yet.
     kept: bool,
+    renderer: Renderer,
+    /// What the renderer was last told; None: nothing since it started.
+    told: Option<View>,
 }
 
 impl Default for Splash {
@@ -334,7 +435,14 @@ impl Splash {
             screenless_since: None,
             messages: Vec::new(),
             kept: false,
+            renderer: Renderer::Off,
+            told: None,
         }
+    }
+
+    /// With a theme: the renderer starts when the display is first held.
+    pub fn with_theme() -> Self {
+        Self { renderer: Renderer::NotYet, ..Self::new() }
     }
 
     /// The only place that decides what happens next.
@@ -357,7 +465,7 @@ impl Splash {
             }
             Event::OutputAdded(id) => {
                 if !self.outputs.iter().any(|output| output.id == id) {
-                    self.outputs.push(Output { id, drawn: None, flipping: false, dark: false });
+                    self.outputs.push(Output::new(id));
                 }
                 if self.started && self.display == Display::Free {
                     self.hold(&mut actions);
@@ -372,8 +480,22 @@ impl Splash {
             Event::Flipped(id) => {
                 if let Some(output) = self.outputs.iter_mut().find(|output| output.id == id) {
                     output.flipping = false;
+                    if std::mem::take(&mut output.acknowledge) {
+                        actions.push(Action::Shown { output: id });
+                    }
                 }
             }
+            Event::RendererReady => {
+                if let Renderer::Starting { restarted, .. } = self.renderer {
+                    self.renderer = Renderer::Ready { restarted };
+                }
+            }
+            Event::RendererDrew { output, entering } => {
+                if let Some(output) = self.outputs.iter_mut().find(|known| known.id == output) {
+                    output.frame = Some(entering);
+                }
+            }
+            Event::RendererGone => self.renderer_gone(now, &mut actions),
             Event::Asked(request) => self.asked(request),
             Event::Exited { pid } => {
                 if self.checking.as_ref().is_some_and(|checking| checking.pid == Some(pid)) {
@@ -395,8 +517,7 @@ impl Splash {
                     actions.push(Action::TakeBack);
                     // Somebody else drew meanwhile: every output needs a frame.
                     for output in &mut self.outputs {
-                        output.drawn = Some(View { prompt: Some(placeholder()), messages: Vec::new() });
-                        output.flipping = false;
+                        redraw(output, self.renderer);
                     }
                 }
             }
@@ -439,7 +560,11 @@ impl Splash {
         let expiring = self.prompts.iter().filter_map(|prompt| prompt.request.not_after);
         let checking = self.checking.as_ref().map(|checking| checking.until);
         let screenless = self.screenless_since.map(|since| since + NO_SCREEN);
-        expiring.chain(checking).chain(screenless).min()
+        let renderer = match self.renderer {
+            Renderer::Starting { since, waited: false, .. } => Some(since + RENDERER_WAIT),
+            _ => None,
+        };
+        expiring.chain(checking).chain(screenless).chain(renderer).min()
     }
 
     /// What the screen should show now.
@@ -493,9 +618,8 @@ impl Splash {
         self.hold(actions);
         if self.kept {
             self.kept = false;
-            for output in self.outputs.iter_mut().filter(|output| output.drawn.is_some()) {
-                output.drawn = Some(View { prompt: Some(placeholder()), messages: Vec::new() });
-                output.flipping = false;
+            for output in self.outputs.iter_mut().filter(|output| output.look != Look::Untouched) {
+                redraw(output, self.renderer);
             }
         }
     }
@@ -522,6 +646,10 @@ impl Splash {
     /// `SIGTERM` or `quit`: wipe, let go, and exit. After `deactivate` or
     /// `hide-splash` the VT is not touched again (docs/design/handoff.md, rule 7).
     fn leave(&mut self, console: bool, actions: &mut Vec<Action>) {
+        if matches!(self.renderer, Renderer::Starting { .. } | Renderer::Ready { .. }) {
+            actions.push(Action::StopRenderer);
+        }
+        self.renderer = Renderer::Off;
         actions.push(Action::Secret(SecretEdit::Wipe));
         self.typed = 0;
         self.typing_for = None;
@@ -797,22 +925,127 @@ impl Splash {
             }
         }
 
+        if self.display == Display::Held && self.renderer == Renderer::NotYet {
+            self.renderer = Renderer::Starting { since: now, restarted: false, waited: false };
+            actions.push(Action::StartRenderer { entry: true });
+        }
+        if let Renderer::Starting { since, waited: waited @ false, .. } = &mut self.renderer
+            && *since + RENDERER_WAIT <= now
+        {
+            *waited = true;
+        }
+        // The renderer always knows the view, so that it has the right
+        // frame ready when the display is Mlem's again.
+        let view = self.view();
+        if matches!(self.renderer, Renderer::Starting { .. } | Renderer::Ready { .. })
+            && self.told.as_ref() != Some(&view)
+        {
+            self.told = Some(view.clone());
+            actions.push(Action::Tell(view.clone()));
+        }
         if self.display != Display::Held {
             return;
         }
-        let view = self.view();
+        let renderer = self.renderer;
         for output in &mut self.outputs {
+            if output.flipping {
+                continue;
+            }
+            if output.look == Look::Theme && output.stale && output.frame.is_none() {
+                output.stale = false;
+                output.flipping = true;
+                actions.push(Action::Show { output: output.id, whole: true });
+                continue;
+            }
+            // The entry fades from the bridge frame: elsewhere it would make
+            // the picture jump, so the theme comes in with its first frame
+            // after the entry, and the plain look stays until then.
+            if output.frame == Some(true) && !output.shows_bridge() && output.look != Look::Theme {
+                output.frame = None;
+                actions.push(Action::Shown { output: output.id });
+            }
+            if output.frame.take().is_some() {
+                let whole = output.look != Look::Theme || output.stale;
+                output.look = Look::Theme;
+                output.drawn = None;
+                output.dark = false;
+                output.stale = false;
+                output.flipping = true;
+                output.acknowledge = true;
+                actions.push(Action::Show { output: output.id, whole });
+                continue;
+            }
+            // The plain look, while there is no theme that shows the view.
+            let plain = match renderer {
+                Renderer::Off | Renderer::NotYet => true,
+                Renderer::Starting { waited, .. } => waited || output.look == Look::Plain,
+                Renderer::Ready { .. } => output.look == Look::Plain,
+            };
+            if !plain {
+                continue;
+            }
             // Rule 3 (docs/design/handoff.md): nothing is drawn until there
             // is something new, or the output shows nothing at all.
             let current = output.drawn.as_ref().map_or(view.is_empty() && !output.dark, |drawn| *drawn == view);
-            if current || output.flipping {
+            if current {
                 continue;
             }
             output.drawn = Some(view.clone());
+            output.look = Look::Plain;
             output.flipping = true;
             actions.push(Action::Draw { output: output.id, view: view.clone() });
         }
     }
+
+    /// The renderer has ended: it is started once more, without its entry,
+    /// and after that the plain look takes over (docs/design/themes.md,
+    /// "Failure and fallback"). Its frames on screen stay until something
+    /// else is drawn.
+    fn renderer_gone(&mut self, now: Time, actions: &mut Vec<Action>) {
+        for output in &mut self.outputs {
+            output.frame = None;
+            output.acknowledge = false;
+        }
+        match self.renderer {
+            Renderer::Starting { restarted: false, .. } | Renderer::Ready { restarted: false } => {
+                self.renderer = Renderer::Starting { since: now, restarted: true, waited: false };
+                self.told = None;
+                actions.push(Action::StartRenderer { entry: false });
+            }
+            Renderer::Starting { restarted: true, .. } | Renderer::Ready { restarted: true } => {
+                self.renderer = Renderer::Off;
+                // A theme's frame would stand still: the plain look draws.
+                for output in self.outputs.iter_mut().filter(|output| output.look == Look::Theme) {
+                    output.drawn = Some(placeholder_view());
+                }
+            }
+            Renderer::Off | Renderer::NotYet => {}
+        }
+    }
+}
+
+/// After somebody else has drawn: the output needs a frame again, the
+/// theme's if it showed the theme, else the plain look's.
+fn redraw(output: &mut Output, renderer: Renderer) {
+    output.flipping = false;
+    // A frame that was on its way is shown again, and then answered: the
+    // renderer waits for that.
+    if std::mem::take(&mut output.acknowledge) {
+        output.frame = Some(false);
+    }
+    match (output.look, renderer) {
+        // What the renderer drew last is in its memory, whole.
+        (Look::Theme, Renderer::Ready { .. }) => output.stale = true,
+        _ => {
+            output.frame = None;
+            output.drawn = Some(placeholder_view());
+        }
+    }
+}
+
+/// A view that no real one equals.
+fn placeholder_view() -> View {
+    View { prompt: Some(placeholder()), messages: Vec::new() }
 }
 
 /// What a prompt asked on Plymouth's socket is known by.

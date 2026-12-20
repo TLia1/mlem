@@ -31,7 +31,8 @@ use crate::{Gpu, VmArgs, cargo_command, esp, initramfs, root, setup, target_dir}
 /// under them, are static, so they are built for a named target: otherwise
 /// cargo would link build scripts and procedural macros the same way.
 pub const STATIC_TARGET: &str = "x86_64-unknown-linux-gnu";
-pub const STATIC_PROGRAMS: [&str; 6] = [
+pub const STATIC_PROGRAMS: [&str; 7] = [
+    "mlem-renderer",
     "mlem-vm-init",
     "mlem-vm-monitor",
     "mlem-vm-probes",
@@ -90,6 +91,9 @@ pub struct Vm {
     /// `mlem bundle` asks Catnip's `catnipctl` for its handoff pictures, as
     /// a package's hook does. Without, the bundle has none.
     pub catnip_pictures: bool,
+    /// `splash.theme`: a folder of the repository's `themes`, `default`, or
+    /// `plain`.
+    pub theme: String,
 }
 
 /// A VM ready to start. The VM's folder is locked for as long as this lives.
@@ -147,6 +151,7 @@ pub fn run(args: &VmArgs) -> Result<()> {
         vconsole: None,
         catnip_settings: String::new(),
         catnip_pictures: true,
+        theme: args.theme.clone(),
     };
     let dir = target_dir().join("vm");
     let prepared = vm.prepare(&dir, args.fresh)?;
@@ -228,7 +233,7 @@ impl Vm {
         // settings and its theme there.
         let catnip = if self.catnip { Some(self.catnip_esp(dir, &line)?) } else { None };
         let pictures = catnip.as_ref().filter(|_| self.catnip_pictures).map(|(_, esp)| esp.as_path());
-        let initramfs = with_bundle(&initramfs, dir, self.vconsole.as_deref(), pictures)?;
+        let initramfs = with_bundle(&initramfs, dir, self.vconsole.as_deref(), pictures, &self.theme)?;
         // Left over from the last run, and all made here.
         for name in ["out", "share", "film"] {
             let path = dir.join(name);
@@ -465,8 +470,9 @@ pub fn mlem_programs() -> Result<PathBuf> {
 
 /// The initramfs with this run's bundle after it, as one more cpio archive:
 /// what a package's hook puts in with `mlem bundle`, from the VM's
-/// `/etc`, or with this `vconsole.conf`.
-fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>, esp: Option<&Path>) -> Result<PathBuf> {
+/// `/etc`, or with this `vconsole.conf`, and with `theme`, from the
+/// repository's `themes` as if a package had installed them.
+fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>, esp: Option<&Path>, theme: &str) -> Result<PathBuf> {
     let etc = root().join("tests/vm/etc");
     let settings = dir.join("bundle-root");
     if settings.exists() {
@@ -479,6 +485,15 @@ fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>, esp: Option<&Pa
     };
     fs::write(settings.join("etc/vconsole.conf"), vconsole)?;
     fs::copy(etc.join("locale.conf"), settings.join("etc/locale.conf"))?;
+    fs::create_dir_all(settings.join("etc/mlem"))?;
+    fs::write(settings.join("etc/mlem/mlem.toml"), format!("[splash]\ntheme = {theme:?}\n"))?;
+    // The repository's themes, and the VM's own broken one.
+    let found =
+        [root().join("themes"), root().join("tests/vm/themes")].into_iter().find(|themes| themes.join(theme).is_dir());
+    if let Some(themes) = found {
+        fs::create_dir_all(settings.join("usr/share/mlem/themes"))?;
+        copy_tree(&themes.join(theme), &settings.join("usr/share/mlem/themes").join(theme))?;
+    }
     let out = dir.join("bundle");
     let mut cmd = Command::new(mlem_programs()?.join("mlem"));
     cmd.arg("bundle").arg("--root").arg(&settings).arg("--out").arg(&out);

@@ -1,0 +1,21 @@
+# Starts from the bridge frame itself: its picture rises, and a pulse
+# appears where it was. Without a picture in the bridge frame, the theme's
+# own mark takes its place.
+
+[theme]
+name = "Rise"
+api = 1
+slint = "1.19"
+entry = "rise.slint"
+
+[defaults]
+mark = "mark.png"
+
+[images]
+mark = { size = 96 }
+
+[sequences]
+pulse = { files = "pulse/*.png", fps = 24, loop = true, size = 40 }
+
+[transitions]
+entry = "own"

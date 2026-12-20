@@ -1,6 +1,6 @@
 [package]
 name = "mlem-sys"
-description = "The system calls of mlemd and the renderer: KMS, evdev, uevents, VTs, efivarfs, memory files, signals"
+description = "The system calls of mlemd and the renderer: KMS, evdev, uevents, VTs, efivarfs, memory files, signals, the sandbox"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 drm.workspace = true
 drm-ffi.workspace = true
 libc.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "mm", "net", "param", "process", "time"] }
+rustix = { workspace = true, features = ["event", "fs", "mm", "net", "param", "process", "thread", "time"] }
 
 [lints]
 workspace = true

@@ -95,6 +95,12 @@ impl Outputs {
         Some(self.cards[card].outputs[output].screen.head().size())
     }
 
+    /// Every output, with its size, and whether it is `simpledrm`'s.
+    pub fn all(&self) -> Vec<(OutputId, (u32, u32), bool)> {
+        let outputs = self.cards.iter().flat_map(|entry| &entry.outputs);
+        outputs.map(|output| (output.id, output.screen.head().size(), output.screen.head().simple)).collect()
+    }
+
     /// Forgets a card that has gone, with its outputs; returns its token.
     pub fn remove_card(&mut self, name: &str) -> Option<(u64, Vec<OutputId>)> {
         let index = self.cards.iter().position(|entry| entry.name == name)?;

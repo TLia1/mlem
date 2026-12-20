@@ -53,7 +53,8 @@ pub fn build(dir: &Path, kernel: &Kernel, splash: Splash) -> Result<PathBuf> {
     let hooks = root().join("tests/vm/initcpio");
     let units = root().join(PACKAGED_UNITS);
     let packaged = root().join(PACKAGED_HOOK);
-    let mlem_hooks = packaged_hook(dir, &mlem, &units)?;
+    let lib = mlem_lib(dir, &mlem, &programs)?;
+    let mlem_hooks = packaged_hook(dir, &mlem, &lib, &units)?;
     let stamp = format!(
         "{config}{}\n{:?}\n",
         kernel.version(),
@@ -93,15 +94,28 @@ pub fn build(dir: &Path, kernel: &Kernel, splash: Splash) -> Result<PathBuf> {
     Ok(image)
 }
 
+/// What the package puts in /usr/lib/mlem: `mlemd` as a package builds it,
+/// and the static renderer.
+pub fn mlem_lib(dir: &Path, mlem: &Path, programs: &Path) -> Result<PathBuf> {
+    let lib = dir.join("lib");
+    fs::create_dir_all(&lib)?;
+    for (from, name) in [(mlem, "mlemd"), (programs, "mlem-renderer")] {
+        let target = lib.join(name);
+        let _ = fs::remove_file(&target);
+        fs::copy(from.join(name), &target).with_context(|| format!("copying {name}"))?;
+    }
+    Ok(lib)
+}
+
 /// The package's hook, as it is, but for where it finds Mlem: the run's
 /// programs and the repository's units.
-fn packaged_hook(dir: &Path, mlem: &Path, units: &Path) -> Result<PathBuf> {
+pub fn packaged_hook(dir: &Path, mlem: &Path, lib: &Path, units: &Path) -> Result<PathBuf> {
     const WHERE: &str = "local mlem=/usr/bin/mlem lib=/usr/lib/mlem units=/usr/lib/systemd/system";
     let hook = fs::read_to_string(root().join(PACKAGED_HOOK).join("install/mlem"))?;
     if !hook.contains(WHERE) {
         bail!("{PACKAGED_HOOK}/install/mlem no longer says {WHERE:?}");
     }
-    let here = format!("local mlem={:?} lib={:?} units={:?}", mlem.join("mlem"), mlem, units).replace('"', "'");
+    let here = format!("local mlem={:?} lib={:?} units={:?}", mlem.join("mlem"), lib, units).replace('"', "'");
     let folder = dir.join("initcpio");
     fs::create_dir_all(folder.join("install"))?;
     fs::write(folder.join("install/mlem"), hook.replace(WHERE, &here))?;

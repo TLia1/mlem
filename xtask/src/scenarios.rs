@@ -1,6 +1,7 @@
 //! `cargo xtask test`: the scenarios of docs/development/testing.md that M1
-//! to M3 can pass, each a boot of the test VM, or several for `stall` and
-//! `hundred-boots`. M3's look at the handoff chain too (`chain.rs`).
+//! to M4 can pass, each a boot of the test VM, or several for `stall` and
+//! `hundred-boots`. M3's look at the handoff chain too (`chain.rs`). From
+//! M4 on, each can run with each theme (`--theme`).
 //!
 //! Each boot has the camera on the screen, the agent of
 //! `tests/vm/scenarios` in the VM, and QMP's keyboard. The screen is read
@@ -52,6 +53,16 @@ pub enum Scenario {
     /// mlemd crosses to the real root: its unit is active there, and it
     /// answers a request made there.
     SwitchRoot,
+    /// `kill -9` on the renderer with half the passphrase typed: the plain
+    /// look takes over within 300 ms, then a new renderer, and the rest of
+    /// the passphrase unlocks.
+    KillRenderer,
+    /// The renderer stopped with half the passphrase typed: mlemd kills it
+    /// when it no longer answers, and the rest is as with kill-renderer.
+    HangRenderer,
+    /// A theme that does not compile: `mlem bundle` says why and leaves it
+    /// out, the default theme is shown, and the boot is otherwise the same.
+    BrokenTheme,
     /// No graphics card: no splash, and the console's prompt works.
     NoGpu,
     /// Every option of the `plymouth` command does what
@@ -103,6 +114,22 @@ impl Scenario {
     }
 
     /// M3's: the handoff chain, with the monitor and the bridge frame's checks.
+    /// The theme a run has unless `--theme` says otherwise. Those about the
+    /// bridge frame compare it with Catnip's, pixel for pixel, until the
+    /// prompt and after it: the plain look leaves it alone, and a theme
+    /// comes in over it as soon as there is a prompt.
+    fn default_theme(self) -> &'static str {
+        match self {
+            Self::CatnipFirmware
+            | Self::CatnipColor
+            | Self::CatnipImage
+            | Self::CatnipMismatch
+            | Self::NoCatnip
+            | Self::ModeChange => "plain",
+            _ => DEFAULT_THEME,
+        }
+    }
+
     fn chain(self) -> bool {
         matches!(
             self,
@@ -155,8 +182,12 @@ const STALLS: [(&str, &str); 6] = [
     ("mlemd-at-quit", "stall mrrp-greeter mlemd 2000"),
 ];
 
-/// The plain look draws its text with at least this many pixels.
+/// The plain look draws its text with at least this many pixels, and so
+/// do the themes of `themes`, which use its colours.
 const SOME: usize = 40;
+
+/// The theme a run has unless `--theme` says otherwise.
+const DEFAULT_THEME: &str = "default";
 
 pub fn run(args: &TestArgs) -> Result<()> {
     let scenarios = if args.scenarios.is_empty() {
@@ -168,12 +199,21 @@ pub fn run(args: &TestArgs) -> Result<()> {
     fs::create_dir_all(&dir)?;
     let mut report = String::new();
     let mut failed = Vec::new();
-    for &scenario in &scenarios {
-        let name = scenario.name();
+    let runs: Vec<(&str, Scenario)> = if args.theme.is_empty() {
+        scenarios.iter().map(|&scenario| (scenario.default_theme(), scenario)).collect()
+    } else {
+        args.theme.iter().flat_map(|theme| scenarios.iter().map(move |&scenario| (theme.as_str(), scenario))).collect()
+    };
+    for &(theme, scenario) in &runs {
+        // With one theme, as before M4; with several, each in its own folder.
+        let (name, folder) = if args.theme.len() <= 1 {
+            (scenario.name(), dir.join(scenario.name()))
+        } else {
+            (format!("{theme}/{}", scenario.name()), dir.join(theme).join(scenario.name()))
+        };
         eprintln!("xtask: test {name}");
-        let folder = dir.join(&name);
         let started = Instant::now();
-        let (passed, notes) = match try_scenario(scenario, args.gpu, &folder) {
+        let (passed, notes) = match try_scenario(scenario, args.gpu, theme, &folder) {
             Ok(notes) => (true, notes),
             Err(e) => (false, format!("- **{e:#}**\n")),
         };
@@ -188,7 +228,7 @@ pub fn run(args: &TestArgs) -> Result<()> {
     }
     eprintln!("xtask: all of it is in {}", dir.join("report.txt").display());
     if !failed.is_empty() {
-        bail!("{} of {} scenarios failed: {}", failed.len(), scenarios.len(), failed.join(", "));
+        bail!("{} of {} scenarios failed: {}", failed.len(), runs.len(), failed.join(", "));
     }
     Ok(())
 }
@@ -204,26 +244,28 @@ struct Boot {
     notes: String,
     /// Runs of `plymouth` so far.
     runs: u32,
+    /// `splash.theme` of the run.
+    theme: String,
     /// What the camera saw at Catnip's handoff: its pixels are not console
     /// text, whatever their colours.
     handoff_frame: Option<Arc<Picture>>,
 }
 
-fn try_scenario(scenario: Scenario, gpu: Gpu, dir: &Path) -> Result<String> {
+fn try_scenario(scenario: Scenario, gpu: Gpu, theme: &str, dir: &Path) -> Result<String> {
     let rounds: Vec<(String, Round)> = match scenario {
         Scenario::Stall => STALLS.iter().map(|&(name, command)| (name.to_owned(), Round::Stall(command))).collect(),
         Scenario::HundredBoots => {
             let boots = std::env::var("MLEM_BOOTS").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
             (1..=boots).map(|n| (format!("boot-{n:03}"), Round::Boot)).collect()
         }
-        _ => return boot_once(scenario, gpu, dir, Round::One),
+        _ => return boot_once(scenario, gpu, theme, dir, Round::One),
     };
     let mut notes = String::new();
     let mut failed = Vec::new();
     let started = Instant::now();
     for (name, round) in rounds {
         eprintln!("xtask: test {} {name}", scenario.name());
-        match boot_once(scenario, gpu, &dir.join(&name), round) {
+        match boot_once(scenario, gpu, theme, &dir.join(&name), round) {
             Ok(said) if matches!(round, Round::Boot) => {
                 // A line for each boot: when the firmware's logo came, and
                 // Mrrp's login screen.
@@ -255,9 +297,11 @@ fn try_scenario(scenario: Scenario, gpu: Gpu, dir: &Path) -> Result<String> {
     Ok(notes)
 }
 
-fn boot_once(scenario: Scenario, gpu: Gpu, dir: &Path, round: Round) -> Result<String> {
+fn boot_once(scenario: Scenario, gpu: Gpu, theme: &str, dir: &Path, round: Round) -> Result<String> {
     let name = scenario.name();
     let gpu = if scenario == Scenario::NoGpu { Gpu::None } else { gpu };
+    // tests/vm/themes/broken, whatever --theme says.
+    let theme = if scenario == Scenario::BrokenTheme { "broken" } else { theme };
     let mut arguments = vec![format!("mlem.vm.scenario={name}"), "mlem.debug=1".to_owned()];
     let mut vconsole = None;
     match scenario {
@@ -294,6 +338,7 @@ fn boot_once(scenario: Scenario, gpu: Gpu, dir: &Path, round: Round) -> Result<S
         vconsole,
         catnip_settings: scenario.catnip_settings(),
         catnip_pictures: scenario != Scenario::CatnipMismatch,
+        theme: theme.to_owned(),
     };
     let mut running = vm.prepare(dir, false)?.start()?;
     let camera = if filmed { Some(Camera::start(running.qmp.clone(), running.started, dir)?) } else { None };
@@ -302,7 +347,17 @@ fn boot_once(scenario: Scenario, gpu: Gpu, dir: &Path, round: Round) -> Result<S
     }
     let agent = running.probe.clone().context("the VM has no port for the agent")?;
     let serial = running.serial.clone().context("the VM's serial port is not on a socket")?;
-    let mut boot = Boot { running, camera, agent, serial, read: 0, notes: String::new(), runs: 0, handoff_frame: None };
+    let mut boot = Boot {
+        running,
+        camera,
+        agent,
+        serial,
+        read: 0,
+        notes: String::new(),
+        runs: 0,
+        theme: theme.to_owned(),
+        handoff_frame: None,
+    };
     let result = script(scenario, &mut boot, round);
     // The requests' files as systemd wrote them, for tests/recordings.
     for (_, line) in boot.agent.all() {
@@ -553,6 +608,25 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
             boot.unlock(setup::PASSPHRASE)?;
             boot.note("The console's prompt took the passphrase.");
         }
+        Scenario::KillRenderer | Scenario::HangRenderer => boot.renderer_fails(scenario)?,
+        Scenario::BrokenTheme => {
+            let said = fs::read_to_string(boot.running.dir.join("bundle.log"))?;
+            let why =
+                said.lines().find(|line| line.contains(".slint:")).context("mlem bundle said nothing of the theme")?;
+            boot.note(&format!("mlem bundle said: `{}`", why.trim()));
+            if !said.contains("theme broken does not compile") {
+                bail!("mlem bundle did not say that it left the theme out");
+            }
+            let log = boot.journal("mlem-log");
+            if !log.contains("there is no theme broken in the bundle") || !log.contains("default loaded") {
+                bail!("the renderer did not say that the default theme takes the broken one's place");
+            }
+            if journal_at(&log, ": the theme", 0.0).is_none() {
+                bail!("the default theme was never on screen");
+            }
+            boot.note("The renderer said that the default theme took the broken one's place, and showed it.");
+            boot.unlock(setup::PASSPHRASE)?;
+        }
         Scenario::SwitchRoot => {
             boot.unlock(setup::PASSPHRASE)?;
             thread::sleep(Duration::from_secs(1));
@@ -592,6 +666,9 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
                 bail!("the answer from the real root was {answer:?}");
             }
             boot.note("mlemd answered a request made in the real root.");
+            if boot.theme != "plain" {
+                boot.renderer_crosses()?;
+            }
         }
         Scenario::PlymouthCommand => text_from = Some(plymouth_command(boot)?),
         Scenario::Emergency => {
@@ -806,15 +883,37 @@ const MRRP_UNIT: &str = "/usr/lib/systemd/system/mrrp.service";
 
 /// From mlemd's journal: how long the first `deactivate` took to be
 /// answered, as journald stamped the lines.
+/// When the first line of mlemd's journal (`short-monotonic`) at or after
+/// `after` seconds says `text`, in seconds.
+fn journal_at(log: &str, text: &str, after: f64) -> Option<f64> {
+    log.lines().filter(|line| line.contains(text)).filter_map(journal_time).find(|at| *at >= after)
+}
+
+/// When mlemd saw a killed renderer go: by its socket, which closes first,
+/// or by its end.
+fn killed_at(log: &str, pid: &str) -> Option<f64> {
+    let seen = ["has ended", "closed its socket"].map(|what| journal_at(log, &format!("renderer {pid} {what}"), 0.0));
+    seen.into_iter().flatten().reduce(f64::min)
+}
+
+fn journal_time(line: &str) -> Option<f64> {
+    line.strip_prefix('[')?.split(']').next()?.trim().parse().ok()
+}
+
 fn deactivate_answered(log: &str) -> Option<Duration> {
-    let at = |line: &str| -> Option<f64> { line.strip_prefix('[')?.split(']').next()?.trim().parse().ok() };
+    let (asked, answered) = deactivate_times(log)?;
+    Some(Duration::from_secs_f64((answered - asked).max(0.0)))
+}
+
+/// When `deactivate` was asked and when it was answered, on the VM's clock.
+fn deactivate_times(log: &str) -> Option<(f64, f64)> {
     let (asked, connection) = log.lines().find_map(|line| {
         let connection = line.split("event Plymouth { connection: ").nth(1)?.strip_suffix(", request: Deactivate }")?;
-        Some((at(line)?, connection.to_owned()))
+        Some((journal_time(line)?, connection.to_owned()))
     })?;
     let reply = format!("action Reply {{ connection: {connection}, reply: Ack }}");
-    let answered = log.lines().find(|line| line.ends_with(&reply)).and_then(at)?;
-    Some(Duration::from_secs_f64((answered - asked).max(0.0)))
+    let answered = log.lines().find(|line| line.ends_with(&reply)).and_then(journal_time)?;
+    Some((asked, answered))
 }
 
 fn expect((status, printed): (i32, String), wanted: i32, what: &str) -> Result<()> {
@@ -838,8 +937,9 @@ fn check_no_text(film: &Film, handed: Duration, until: Option<Duration>, notes: 
         changes += 1;
         // The handoff frame's own pixels are not text, whatever their colour:
         // the firmware's logo has some of the console's.
-        let text =
-            reference.as_deref().map_or_else(|| count_console(picture), |reference| new_console(picture, reference));
+        let text = reference
+            .as_deref()
+            .map_or_else(|| count_console(picture), |reference| new_console_unmoved(picture, reference));
         if text > SOME {
             bail!(
                 "console text on screen at {:.0} ms ({text} pixels of the console's colours; {})",
@@ -873,6 +973,37 @@ fn new_console(picture: &Picture, reference: &Picture) -> usize {
         .zip(reference.rgb.as_chunks::<3>().0)
         .filter(|(pixel, before)| pixel != before && palette.contains(pixel))
         .count()
+}
+
+/// How far a theme may move the bridge frame's picture up or down, in rows.
+const MOVED: usize = 240;
+
+/// As [`new_console`], but a pixel is left out if `reference` has its colour
+/// in the same column, up to [`MOVED`] rows away: a theme may move the
+/// bridge frame's picture, as `rise` does, and the test firmware's logo is
+/// mostly white. A line of text is far wider than a logo, so most of it is
+/// still counted. Counting colours instead would miss white text where the
+/// logo was white *(VM)*.
+fn new_console_unmoved(picture: &Picture, reference: &Picture) -> usize {
+    if (picture.width, picture.height) != (reference.width, reference.height) {
+        return count_console(picture);
+    }
+    let palette: Vec<[u8; 3]> = CONSOLE.iter().map(|colour| [colour.0, colour.1, colour.2]).collect();
+    let (width, height) = (picture.width as usize, picture.height as usize);
+    let now = picture.rgb.as_chunks::<3>().0;
+    let before = reference.rgb.as_chunks::<3>().0;
+    let mut text = 0;
+    for (index, (pixel, was)) in now.iter().zip(before).enumerate() {
+        if pixel == was || !palette.contains(pixel) {
+            continue;
+        }
+        let (x, y) = (index % width, index / width);
+        let rows = y.saturating_sub(MOVED)..(y + MOVED + 1).min(height);
+        if !rows.into_iter().any(|row| before[row * width + x] == *pixel) {
+            text += 1;
+        }
+    }
+    text
 }
 
 /// Pixels of the console's palette, black left out.
@@ -970,6 +1101,13 @@ impl Boot {
             if mode_set { "with a mode-set" } else { "without one" },
             chain::ms(prompt)
         ));
+        // A theme comes in over the bridge frame: until then it is there.
+        // Its first frame is close to the bridge frame, and may be on the
+        // film a little before the journal's time for it.
+        let (until, end) = match log.theme().map(|at| clock.camera(at).saturating_sub(chain::SETTLED)) {
+            Some(theme) if theme < prompt => (theme, "the theme"),
+            _ => (prompt, "the prompt"),
+        };
         let film = self.camera.as_ref().context("there is no camera on this boot")?.film();
         let Some(event) = event else {
             // OVMF's own screen, then the firmware's logo as Mlem draws it.
@@ -979,15 +1117,15 @@ impl Boot {
                 bail!("mlemd's bridge frame is not the firmware's logo");
             }
             // The prompt may come too soon after mlemd's first frame for the camera.
-            let frames = if drawn + chain::SETTLED < prompt {
-                chain::check_sequence(&film, drawn + chain::SETTLED, prompt, &[("the firmware's logo", &mlem)])?
+            let frames = if drawn + chain::SETTLED < until {
+                chain::check_sequence(&film, drawn + chain::SETTLED, until, &[("the firmware's logo", &mlem)])?
             } else {
                 0
             };
             let before = film.at(drawn.saturating_sub(chain::SETTLED)).map(|frame| film.picture(frame).clone());
             let differ = before.and_then(|before| before.compare(&mlem)).map_or(0, |difference| difference.pixels);
             self.note(&format!(
-                "From mlemd's first frame to the prompt, {frames} pictures, each the firmware's logo at {},{} as Mlem draws it; \
+                "From mlemd's first frame to {end}, {frames} pictures, each the firmware's logo at {},{} as Mlem draws it; \
                  OVMF's own screen before differed in {differ} pixels.",
                 at.0, at.1
             ));
@@ -1047,23 +1185,27 @@ impl Boot {
             before.len(),
             if scenario == Scenario::ModeChange { "" } else { ", none black" }
         ));
-        let frames = chain::check_sequence(
-            &film,
-            event.at + chain::SETTLED,
-            prompt,
-            &[("Catnip's handoff frame", &catnip), ("Mlem's bridge frame", &mlem)],
-        )?;
+        let frames = if event.at + chain::SETTLED < until {
+            chain::check_sequence(
+                &film,
+                event.at + chain::SETTLED,
+                until,
+                &[("Catnip's handoff frame", &catnip), ("Mlem's bridge frame", &mlem)],
+            )?
+        } else {
+            0
+        };
         if scenario == Scenario::CatnipMismatch {
             if !log.bridge.last().is_some_and(|bridge| bridge.starts_with("Catnip's") && !bridge.contains("picture")) {
                 bail!("mlemd's bridge frame is not Catnip's colour alone");
             }
             self.note(&format!(
-                "From the handoff to the prompt, {frames} pictures: Catnip's frame, or Catnip's colour alone."
+                "From the handoff to {end}, {frames} pictures: Catnip's frame, or Catnip's colour alone."
             ));
         } else {
             self.note(&format!(
-                "Catnip's handoff frame ({}x{}, {}) was on screen as its event says; from the handoff to the \
-                 prompt, {frames} pictures, each Catnip's frame.",
+                "Catnip's handoff frame ({}x{}, {}) was on screen as its event says; from the handoff to \
+                 {end}, {frames} pictures, each Catnip's frame.",
                 event.mode.0,
                 event.mode.1,
                 event
@@ -1079,6 +1221,10 @@ impl Boot {
     /// on the real driver's output: `mlem`, pixel for pixel, which is
     /// Catnip's handoff frame but in `catnip-mismatch`.
     fn check_bridge_after(&mut self, scenario: Scenario, mlem: &Picture) -> Result<()> {
+        if self.theme != "plain" {
+            self.note("Once the prompt had gone, the theme stayed: the bridge frame is not compared after it.");
+            return Ok(());
+        }
         let gone = self.screen(Duration::from_secs(10), "the prompt gone", |picture| count(picture, TEXT) == 0)?;
         thread::sleep(Duration::from_secs(1));
         let camera = self.camera.as_ref().context("there is no camera on this boot")?;
@@ -1210,7 +1356,21 @@ impl Boot {
             }
         }
         let last = film.at(greeter.saturating_sub(Duration::from_millis(1))).map(|frame| film.picture(frame).clone());
-        let stayed = last.as_deref() == Some(&*reference);
+        // Mlem's last frame: the bridge frame in the plain look, which goes
+        // back to it once the prompt has gone; with a theme, the theme as it
+        // was when `deactivate` was answered.
+        let mlems_last = if bridge.is_none() {
+            // Nothing to compare with: `stall` holds mlemd at deactivate.
+            None
+        } else if self.theme == "plain" {
+            Some(reference.clone())
+        } else {
+            let log = self.journal("mlem-log");
+            let clock = chain::Clock::from_agent(&self.agent.all()).context("the agent said nothing of its clock")?;
+            let (_, answered) = deactivate_times(&log).context("mlemd's journal has no answered deactivate")?;
+            film.at(clock.camera(answered) + chain::SETTLED).map(|frame| film.picture(frame).clone())
+        };
+        let stayed = last.is_some() && last.as_deref() == mlems_last.as_deref();
         if bridge.is_some() && !stayed {
             if let Some(last) = &last {
                 last.save(&self.running.dir.join("before-greeter.png"))?;
@@ -1335,6 +1495,101 @@ impl Boot {
         self.running.qmp.lock().expect("nobody panics with QMP").type_text(text)
     }
 
+    /// `kill-renderer` and `hang-renderer`: the theme on screen, half the
+    /// passphrase typed, the renderer killed or stopped; the plain look
+    /// within 300 ms of mlemd seeing it go (docs/development/testing.md),
+    /// unless the new renderer is quicker, then the theme again, and the
+    /// rest of the passphrase.
+    fn renderer_fails(&mut self, scenario: Scenario) -> Result<()> {
+        let kill = scenario == Scenario::KillRenderer;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while journal_at(&self.journal("mlem-log"), ": the theme", 0.0).is_none() {
+            if Instant::now() > deadline {
+                bail!("the theme was not on screen 10 s after the prompt");
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        let half = &setup::PASSPHRASE[..setup::PASSPHRASE.len() / 2];
+        self.type_text(half)?;
+        thread::sleep(Duration::from_millis(500));
+        self.snap("typed")?;
+        self.agent.send(if kill { "kill-renderer" } else { "stop-renderer" })?;
+        let (pid, _) =
+            self.agent_line(Duration::from_secs(5), |line| line.strip_prefix("renderer ").map(str::to_owned))?;
+        // Back: the theme of the new renderer, after the end of the old one.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let (log, ended, back) = loop {
+            let log = self.journal("mlem-log");
+            let ended = if kill {
+                killed_at(&log, &pid)
+            } else {
+                journal_at(&log, &format!("renderer {pid} has not answered"), 0.0)
+            };
+            if let Some(ended) = ended
+                && let Some(back) = journal_at(&log, ": the theme", ended)
+            {
+                break (log, ended, back);
+            }
+            if Instant::now() > deadline {
+                fs::write(self.running.dir.join("mlem.log"), &log)?;
+                bail!("the theme did not come back within 20 s");
+            }
+            thread::sleep(Duration::from_millis(500));
+        };
+        self.snap("back")?;
+        let plain = journal_at(&log, "the plain look stands in for the theme", ended).filter(|plain| *plain <= back);
+        let instead = plain.unwrap_or(back);
+        let started = journal_at(&log, "started, without the entry", ended).unwrap_or(f64::NAN);
+        let ready = journal_at(&log, "is ready", ended).unwrap_or(f64::NAN);
+        let how = if kill { "ended".to_owned() } else { format!("was stopped, and mlemd killed it at {ended:.3} s") };
+        self.note(&format!(
+            "The renderer {how}; a new one started {:.0} ms after, and was ready {:.0} ms after.",
+            (started - ended) * 1000.0,
+            (ready - ended) * 1000.0,
+        ));
+        match plain {
+            Some(plain) => self.note(&format!(
+                "The plain look took over {:.0} ms after, and the theme came back {:.0} ms after.",
+                (plain - ended) * 1000.0,
+                (back - ended) * 1000.0
+            )),
+            None => self.note(&format!(
+                "The new renderer was quicker than the plain look: the theme came back {:.0} ms after.",
+                (back - ended) * 1000.0
+            )),
+        }
+        // journald's clock has milliseconds; mlemd draws at its deadline.
+        if instead - ended > 0.35 {
+            bail!("the screen had nothing new for {:.0} ms after the renderer went", (instead - ended) * 1000.0);
+        }
+        // The rest of the passphrase: what was typed before is still there.
+        self.unlock(&setup::PASSPHRASE[half.len()..])?;
+        self.note("The rest of the passphrase, typed after, unlocked the disk.");
+        Ok(())
+    }
+
+    /// `switch-root` with a theme: the renderer of the initramfs is still
+    /// there in the real root, and one killed there is started again, from
+    /// the program of the initramfs, which is gone by then.
+    fn renderer_crosses(&mut self) -> Result<()> {
+        let log = self.journal("mlem-log");
+        if journal_at(&log, "without the entry", 0.0).is_some() {
+            bail!("the renderer was started again before it was killed: it did not cross to the real root");
+        }
+        self.agent.send("kill-renderer")?;
+        let (pid, _) =
+            self.agent_line(Duration::from_secs(5), |line| line.strip_prefix("renderer ").map(str::to_owned))?;
+        thread::sleep(Duration::from_secs(2));
+        let log = self.journal("mlem-log");
+        let ended = killed_at(&log, &pid).context("mlemd did not see it go")?;
+        let ready = journal_at(&log, "is ready", ended).context("no new renderer was ready in the real root")?;
+        self.note(&format!(
+            "The renderer crossed to the real root; killed there, a new one was ready {:.0} ms after.",
+            (ready - ended) * 1000.0
+        ));
+        Ok(())
+    }
+
     /// Types the passphrase and waits for the real root.
     fn unlock(&mut self, passphrase: &str) -> Result<()> {
         self.unlock_at(passphrase).map(|_| ())
@@ -1445,4 +1700,34 @@ fn from_hex(hex: &str) -> Vec<u8> {
 
 fn ms(at: Duration) -> f64 {
     at.as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 300 by 400, black, with white where `white` says.
+    fn picture(white: impl Fn(usize, usize) -> bool) -> Picture {
+        let (width, height) = (300, 400);
+        let mut rgb = vec![0; width * height * 3];
+        for (index, pixel) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            if white(index % width, index / width) {
+                *pixel = [255, 255, 255];
+            }
+        }
+        Picture { width: width as u32, height: height as u32, rgb }
+    }
+
+    #[test]
+    fn a_moved_logo_is_not_text_and_white_text_is() {
+        let logo = |top: usize| move |x: usize, y: usize| (100..160).contains(&x) && (top..top + 30).contains(&y);
+        let handed = picture(logo(250));
+        let risen = picture(logo(178));
+        // The console: the logo gone, a line of white text at the top.
+        let console = picture(|x, y| (4..12).contains(&y) && x % 3 == 0);
+        assert_eq!(new_console_unmoved(&risen, &handed), 0);
+        assert!(new_console_unmoved(&console, &handed) > SOME);
+        assert!(new_console(&risen, &handed) > SOME, "the strict count sees the move");
+        assert_eq!(new_console(&console, &handed), 800);
+    }
 }

@@ -265,6 +265,133 @@ fn caps_the_length() {
 
 // The properties, over any order of events.
 
+fn shows(actions: &[Action]) -> Vec<(OutputId, bool)> {
+    actions
+        .iter()
+        .filter_map(|action| if let Action::Show { output, whole } = action { Some((*output, *whole)) } else { None })
+        .collect()
+}
+
+/// A splash with a theme that holds the display, with one output.
+fn themed() -> Splash {
+    let mut splash = Splash::with_theme();
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    let actions = splash.on(Event::Started, at(0));
+    assert_eq!(
+        actions,
+        [Action::Hold, Action::Ready, Action::StartRenderer { entry: true }, Action::Tell(View::default())]
+    );
+    splash
+}
+
+#[test]
+fn the_theme_comes_in_over_the_bridge_frame() {
+    let mut splash = themed();
+    let actions = splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(40));
+    assert!(matches!(actions.as_slice(), [Action::Tell(view)] if view.prompt.is_some()), "{actions:?}");
+    assert_eq!(splash.on(Event::RendererReady, at(80)), []);
+    let actions = splash.on(Event::RendererDrew { output: OutputId(1), entering: true }, at(90));
+    assert_eq!(shows(&actions), [(OutputId(1), true)], "the first frame is copied whole");
+    assert_eq!(
+        splash.on(Event::RendererDrew { output: OutputId(1), entering: true }, at(95)),
+        [],
+        "one frame at a time"
+    );
+    assert_eq!(
+        splash.on(Event::Flipped(OutputId(1)), at(100)),
+        [Action::Shown { output: OutputId(1) }, Action::Show { output: OutputId(1), whole: false }]
+    );
+    assert_eq!(splash.on(Event::Flipped(OutputId(1)), at(116)), [Action::Shown { output: OutputId(1) }]);
+}
+
+#[test]
+fn the_plain_look_shows_a_prompt_if_the_theme_is_late() {
+    let mut splash = themed();
+    splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(40));
+    assert_eq!(splash.next_deadline(), Some(at(0) + RENDERER_WAIT));
+    let actions = splash.on(Event::Tick, at(0) + RENDERER_WAIT);
+    assert_eq!(draws(&actions).len(), 1, "{actions:?}");
+    splash.on(Event::Flipped(OutputId(1)), at(310));
+    splash.on(Event::RendererReady, at(400));
+    // The entry would start from the bridge frame, which is no longer on
+    // screen: the plain look stays until the theme's own frames.
+    let actions = splash.on(Event::RendererDrew { output: OutputId(1), entering: true }, at(410));
+    assert_eq!(actions, [Action::Shown { output: OutputId(1) }]);
+    let actions = splash.on(Event::Edit(Edit::Insert), at(415));
+    assert_eq!(draws(&actions).len(), 1, "the plain look still draws: {actions:?}");
+    splash.on(Event::Flipped(OutputId(1)), at(420));
+    let actions = splash.on(Event::RendererDrew { output: OutputId(1), entering: false }, at(800));
+    assert_eq!(shows(&actions), [(OutputId(1), true)]);
+    splash.on(Event::Flipped(OutputId(1)), at(816));
+    let actions = splash.on(Event::Edit(Edit::Insert), at(900));
+    assert!(draws(&actions).is_empty(), "the theme has taken over: {actions:?}");
+    assert!(
+        actions.iter().any(|action| matches!(action, Action::Tell(view) if view.prompt.as_ref().unwrap().length == 2))
+    );
+}
+
+#[test]
+fn a_renderer_that_ends_is_started_again_once() {
+    let mut splash = themed();
+    splash.on(Event::Asked(request("ask.1", "cryptsetup:/dev/vda")), at(40));
+    splash.on(Event::RendererReady, at(80));
+    splash.on(Event::RendererDrew { output: OutputId(1), entering: false }, at(90));
+    splash.on(Event::Flipped(OutputId(1)), at(100));
+
+    let actions = splash.on(Event::RendererGone, at(1000));
+    assert_eq!(actions[0], Action::StartRenderer { entry: false });
+    assert!(matches!(&actions[1], Action::Tell(view) if view.prompt.is_some()), "the new one is told at once");
+    // Its frame stays on screen meanwhile, and the plain look takes over
+    // if the new one is late.
+    assert!(draws(&actions).is_empty());
+    let actions = splash.on(Event::Tick, at(1000) + RENDERER_WAIT);
+    assert_eq!(draws(&actions).len(), 1, "{actions:?}");
+    splash.on(Event::Flipped(OutputId(1)), at(1310));
+    splash.on(Event::RendererReady, at(1400));
+    let actions = splash.on(Event::RendererDrew { output: OutputId(1), entering: false }, at(1410));
+    assert_eq!(shows(&actions), [(OutputId(1), true)]);
+    splash.on(Event::Flipped(OutputId(1)), at(1420));
+
+    // The second time, the plain look stays.
+    let actions = splash.on(Event::RendererGone, at(2000));
+    assert!(!actions.iter().any(|action| matches!(action, Action::StartRenderer { .. })));
+    assert_eq!(draws(&actions).len(), 1, "{actions:?}");
+    assert_eq!(splash.next_deadline(), None);
+}
+
+#[test]
+fn the_theme_is_shown_whole_after_somebody_else_drew() {
+    let mut splash = themed();
+    splash.on(Event::RendererReady, at(80));
+    splash.on(Event::RendererDrew { output: OutputId(1), entering: false }, at(90));
+    // The VT goes while the frame is on its way, and the flip is lost.
+    assert!(splash.on(Event::VtRelease, at(95)).contains(&Action::AllowSwitch));
+    let actions = splash.on(Event::VtAcquire, at(2000));
+    assert_eq!(shows(&actions), [(OutputId(1), true)], "{actions:?}");
+    assert_eq!(splash.on(Event::Flipped(OutputId(1)), at(2016)), [Action::Shown { output: OutputId(1) }]);
+    // Again, with nothing on its way: the renderer's memory is copied, and
+    // it is not answered, since it drew nothing new.
+    splash.on(Event::VtRelease, at(3000));
+    let actions = splash.on(Event::VtAcquire, at(4000));
+    assert_eq!(shows(&actions), [(OutputId(1), true)]);
+    assert_eq!(splash.on(Event::Flipped(OutputId(1)), at(4016)), []);
+}
+
+#[test]
+fn leaving_stops_the_renderer() {
+    let mut splash = themed();
+    let actions = splash.on(Event::Terminate, at(10));
+    assert_eq!(actions[0], Action::StopRenderer);
+    assert!(splash.on(Event::RendererGone, at(20)).is_empty());
+}
+
+#[test]
+fn without_a_theme_there_is_no_renderer() {
+    let mut splash = Splash::new();
+    splash.on(Event::OutputAdded(OutputId(1)), at(0));
+    assert_eq!(splash.on(Event::Started, at(0)), [Action::Hold, Action::Ready]);
+}
+
 fn any_event() -> impl Strategy<Value = Event> {
     let output = (0u32..3).prop_map(OutputId);
     let file = (0u8..3).prop_map(|n| format!("ask.{n}"));
@@ -362,182 +489,328 @@ struct Model {
     exited: bool,
 }
 
+/// The renderer, as the actions have started and told it.
+struct RendererModel {
+    since: Time,
+    ready: bool,
+    told: Option<View>,
+    /// Outputs it has drawn a frame for, which it waits to hear is shown.
+    waiting: BTreeSet<OutputId>,
+}
+
+/// Renderer events, as well as the others: each is used only where it can
+/// happen.
+fn any_run_with_theme() -> impl Strategy<Value = Vec<(u64, Event)>> {
+    let renderer = prop_oneof![
+        2 => Just(Event::RendererReady),
+        6 => ((1u32..4).prop_map(OutputId), any::<bool>()).prop_map(|(output, entering)| Event::RendererDrew { output, entering }),
+        1 => Just(Event::RendererGone),
+    ];
+    let step = (prop_oneof![3 => 0u64..50, 1 => 0u64..4000], prop_oneof![3 => any_event(), 2 => renderer]);
+    (proptest::collection::vec(step, 0..80), any::<bool>()).prop_map(|(mut steps, terminate)| {
+        if terminate {
+            steps.push((0, Event::Terminate));
+        }
+        steps
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 1000, ..ProptestConfig::default() })]
 
     #[test]
     fn keeps_its_promises(run in any_run()) {
-        let mut splash = Splash::new();
-        let mut model = Model::default();
-        let mut now = at(0);
-        for (wait, event) in run {
-            now = now + Duration::from_millis(wait);
-            match &event {
-                Event::OutputAdded(id) => { model.outputs.insert(*id); }
-                Event::OutputDark(id) => {
-                    if model.outputs.contains(id) {
-                        model.dark.insert(*id);
-                    }
-                }
-                Event::OutputRemoved(id) => {
-                    model.outputs.remove(id);
-                    model.dark.remove(id);
-                    model.flipping.remove(id);
-                    model.drawn.remove(id);
-                }
-                Event::Flipped(id) => { model.flipping.remove(id); }
-                Event::Asked(_) => model.asked = true,
-                Event::Plymouth { request: plymouth::Request::Password(_) | plymouth::Request::Question(_) | plymouth::Request::ShowMessage(_), .. } => {
-                    model.asked = true;
-                }
-                _ => {}
+        keeps_promises(run, false)?;
+    }
+
+    #[test]
+    fn keeps_its_promises_with_a_theme(run in any_run_with_theme()) {
+        keeps_promises(run, true)?;
+    }
+}
+
+fn keeps_promises(run: Vec<(u64, Event)>, theme: bool) -> Result<(), TestCaseError> {
+    let mut splash = if theme { Splash::with_theme() } else { Splash::new() };
+    let mut model = Model::default();
+    let mut renderer: Option<RendererModel> = None;
+    let mut starts = 0;
+    let mut themed: BTreeSet<OutputId> = BTreeSet::new();
+    // Outputs that showed the theme when somebody else drew.
+    let mut repaint: BTreeSet<OutputId> = BTreeSet::new();
+    let mut now = at(0);
+    for (wait, event) in run {
+        now = now + Duration::from_millis(wait);
+        // What the renderer cannot do does not happen.
+        match (&event, renderer.as_mut()) {
+            (Event::RendererReady, Some(running)) if !running.ready => running.ready = true,
+            (Event::RendererDrew { output, .. }, Some(running))
+                if running.ready && model.outputs.contains(output) && !running.waiting.contains(output) =>
+            {
+                running.waiting.insert(*output);
             }
-            let (could_prompt, gone) = (model.held || model.away, model.exited);
-            let actions = splash.on(event.clone(), now);
-            prop_assert!(!model.exited || actions.is_empty(), "acted after exiting: {actions:?}");
-            let view = splash.view();
-            let mut answered = false;
-            let mut replies = Vec::new();
-            for action in &actions {
-                match action {
-                    Action::Ready => model.ready += 1,
-                    Action::Hold => {
-                        prop_assert!(!model.held && !model.away, "held twice");
-                        model.held = true;
-                        if model.kept {
-                            // Shown again after `reactivate` or `show-splash`: somebody else drew.
-                            model.kept = false;
-                            model.taken_back = true;
-                            model.flipping.clear();
-                        }
-                    }
-                    Action::Deactivate { .. } => {
-                        prop_assert!(model.held || model.away, "deactivated what it did not hold");
-                        prop_assert_eq!(model.typed, 0, "let go of the keyboard before wiping");
-                        model.held = false;
-                        model.away = false;
-                        model.kept = true;
-                    }
-                    Action::Close => {
-                        prop_assert!(model.kept, "closed what it had not kept");
+            (Event::RendererGone, Some(_)) => renderer = None,
+            (Event::RendererReady | Event::RendererDrew { .. } | Event::RendererGone, _) => continue,
+            _ => {}
+        }
+        match &event {
+            Event::OutputAdded(id) => {
+                model.outputs.insert(*id);
+            }
+            Event::OutputDark(id) => {
+                if model.outputs.contains(id) {
+                    model.dark.insert(*id);
+                }
+            }
+            Event::OutputRemoved(id) => {
+                model.outputs.remove(id);
+                model.dark.remove(id);
+                model.flipping.remove(id);
+                model.drawn.remove(id);
+                themed.remove(id);
+                repaint.remove(id);
+                if let Some(running) = renderer.as_mut() {
+                    running.waiting.remove(id);
+                }
+            }
+            Event::Flipped(id) => {
+                model.flipping.remove(id);
+            }
+            Event::Asked(_) => model.asked = true,
+            Event::Plymouth {
+                request:
+                    plymouth::Request::Password(_) | plymouth::Request::Question(_) | plymouth::Request::ShowMessage(_),
+                ..
+            } => {
+                model.asked = true;
+            }
+            _ => {}
+        }
+        let (could_prompt, gone) = (model.held || model.away, model.exited);
+        let actions = splash.on(event.clone(), now);
+        prop_assert!(!model.exited || actions.is_empty(), "acted after exiting: {actions:?}");
+        let view = splash.view();
+        let mut answered = false;
+        let mut replies = Vec::new();
+        for action in &actions {
+            match action {
+                Action::Ready => model.ready += 1,
+                Action::Hold => {
+                    prop_assert!(!model.held && !model.away, "held twice");
+                    model.held = true;
+                    if model.kept {
+                        // Shown again after `reactivate` or `show-splash`: somebody else drew.
                         model.kept = false;
-                    }
-                    Action::Reply { connection, reply } => {
-                        if *reply == Reply::Typed {
-                            prop_assert!(model.held);
-                            prop_assert!(model.typed > 0 || view.prompt.as_ref().is_some_and(|prompt| prompt.echo && prompt.checking),
-                                "sent an empty passphrase");
-                            answered = true;
-                        }
-                        replies.push((*connection, *reply));
-                    }
-                    Action::LetGo { .. } => {
-                        prop_assert!(model.held || model.away, "let go of what it did not hold");
-                        prop_assert_eq!(model.typed, 0, "let go before wiping");
-                        model.held = false;
-                        model.away = false;
-                    }
-                    Action::AllowSwitch => {
-                        prop_assert!(model.held);
-                        model.held = false;
-                        model.away = true;
-                    }
-                    Action::TakeBack => {
-                        prop_assert!(model.away);
-                        model.held = true;
-                        model.away = false;
                         model.taken_back = true;
                         model.flipping.clear();
+                        repaint.clone_from(&themed);
                     }
-                    Action::Draw { output, view: drawn } => {
-                        prop_assert!(model.held, "drew without the display");
-                        prop_assert!(model.outputs.contains(output), "drew on an output that is gone");
-                        prop_assert!(model.flipping.insert(*output), "drew while a frame was on its way");
-                        prop_assert!(model.asked || model.taken_back || model.dark.contains(output),
-                            "drew before there was anything new");
-                        prop_assert_eq!(drawn, &view, "drew an old view");
-                        model.drawn.insert(*output, drawn.clone());
-                    }
-                    Action::Secret(SecretEdit::Insert) => {
-                        model.typed += 1;
-                        prop_assert!(model.typed <= MAX_CHARS);
-                    }
-                    Action::Secret(SecretEdit::Erase) => {
-                        prop_assert!(model.typed > 0, "erased nothing");
-                        model.typed -= 1;
-                    }
-                    Action::Secret(SecretEdit::Wipe) => model.typed = 0,
-                    Action::Answer { .. } => {
+                }
+                Action::Deactivate { .. } => {
+                    prop_assert!(model.held || model.away, "deactivated what it did not hold");
+                    prop_assert_eq!(model.typed, 0, "let go of the keyboard before wiping");
+                    model.held = false;
+                    model.away = false;
+                    model.kept = true;
+                }
+                Action::Close => {
+                    prop_assert!(model.kept, "closed what it had not kept");
+                    model.kept = false;
+                }
+                Action::Reply { connection, reply } => {
+                    if *reply == Reply::Typed {
                         prop_assert!(model.held);
-                        // The answered prompt is still in front, saying that it is being checked.
-                        prop_assert!(model.typed > 0 || view.prompt.as_ref().is_some_and(|prompt| prompt.echo && prompt.checking),
-                            "sent an empty passphrase");
+                        prop_assert!(
+                            model.typed > 0
+                                || view.prompt.as_ref().is_some_and(|prompt| prompt.echo && prompt.checking),
+                            "sent an empty passphrase"
+                        );
                         answered = true;
                     }
-                    Action::SwitchVt(_) => prop_assert!(model.held),
-                    Action::CtrlAltDelete => {}
-                    Action::Exit => {
-                        prop_assert_eq!(model.typed, 0, "exited before wiping");
-                        model.exited = true;
-                    }
+                    replies.push((*connection, *reply));
                 }
-            }
-            // Every request of Plymouth's is answered at once, but a prompt
-            // that can be shown, which is answered when it is.
-            if let Event::Plymouth { connection, request } = &event && !gone {
-                let prompt = matches!(request, plymouth::Request::Password(_) | plymouth::Request::Question(_));
-                let own: Vec<Reply> = replies.iter().filter(|(to, _)| to == connection).map(|(_, reply)| *reply).collect();
-                // A prompt of the same connection's that can no longer be
-                // shown gets NO ANSWER after.
-                if prompt && could_prompt {
-                    prop_assert!(own.is_empty() || own == [Reply::NoAnswer], "answered a prompt before anything was typed: {:?}", own);
-                } else if prompt {
-                    prop_assert_eq!(own, [Reply::NoAnswer]);
-                } else {
-                    prop_assert!(!own.is_empty() && own[1..].iter().all(|reply| *reply == Reply::NoAnswer), "{:?} got {:?}", request, own);
+                Action::LetGo { .. } => {
+                    prop_assert!(model.held || model.away, "let go of what it did not hold");
+                    prop_assert_eq!(model.typed, 0, "let go before wiping");
+                    model.held = false;
+                    model.away = false;
                 }
-            }
-            prop_assert!(!answered || model.typed == 0, "kept the passphrase after answering");
-            prop_assert_eq!(model.typed, splash.typed());
-            prop_assert!(model.ready <= 1);
-            if model.exited {
-                prop_assert!(!model.held && !model.away && !model.kept);
-                prop_assert_eq!(splash.next_deadline(), None);
-                continue;
-            }
-
-            // What was typed belongs to the prompt in front, which takes keys.
-            // It stays while another VT is in front: the prompt is still open.
-            let open = view.prompt.as_ref().filter(|prompt| !prompt.checking);
-            if !(model.held || model.away) || open.is_none() {
-                prop_assert_eq!(model.typed, 0, "kept keys with no prompt to take them");
-            }
-            if let Some(prompt) = &view.prompt {
-                prop_assert_eq!(prompt.length, model.typed);
-                prop_assert!(prompt.not_after.is_none_or(|not_after| not_after > now), "showed an expired question");
-            }
-
-            // Every screen is up to date, but for frames on their way.
-            if model.held {
-                for output in &model.outputs {
-                    if model.flipping.contains(output) {
-                        continue;
-                    }
-                    match model.drawn.get(output) {
-                        Some(drawn) => prop_assert_eq!(drawn, &view, "left an old frame on screen"),
-                        None => {
-                            prop_assert!(view.is_empty(), "left a prompt undrawn");
-                            prop_assert!(!model.dark.contains(output), "left an output dark");
-                        }
-                    }
+                Action::AllowSwitch => {
+                    prop_assert!(model.held);
+                    model.held = false;
+                    model.away = true;
                 }
-            }
-
-            // A prompt nobody can see is given to the console in time.
-            if model.held && model.outputs.is_empty() && open.is_some() {
-                let deadline = splash.next_deadline();
-                prop_assert!(deadline.is_some_and(|deadline| deadline <= now + NO_SCREEN), "no deadline: {deadline:?}");
+                Action::TakeBack => {
+                    prop_assert!(model.away);
+                    model.held = true;
+                    model.away = false;
+                    model.taken_back = true;
+                    model.flipping.clear();
+                    repaint.clone_from(&themed);
+                }
+                Action::Draw { output, view: drawn } => {
+                    prop_assert!(model.held, "drew without the display");
+                    prop_assert!(model.outputs.contains(output), "drew on an output that is gone");
+                    prop_assert!(model.flipping.insert(*output), "drew while a frame was on its way");
+                    // A theme's frame that the plain look takes the place of
+                    // is new too: its renderer has gone.
+                    prop_assert!(
+                        model.asked || model.taken_back || model.dark.contains(output) || themed.contains(output),
+                        "drew before there was anything new"
+                    );
+                    prop_assert_eq!(drawn, &view, "drew an old view");
+                    model.drawn.insert(*output, drawn.clone());
+                    themed.remove(output);
+                    repaint.remove(output);
+                }
+                Action::StartRenderer { entry } => {
+                    prop_assert!(theme && renderer.is_none(), "started a second renderer");
+                    // A restart draws only into memory: the display may be somebody else's.
+                    prop_assert!(model.held || !*entry, "started the renderer without a screen");
+                    starts += 1;
+                    prop_assert!(starts <= 2, "started the renderer a third time");
+                    prop_assert_eq!(*entry, starts == 1, "the entry is the first renderer's only");
+                    renderer = Some(RendererModel { since: now, ready: false, told: None, waiting: BTreeSet::new() });
+                }
+                Action::StopRenderer => {
+                    prop_assert!(renderer.is_some(), "stopped no renderer");
+                    renderer = None;
+                }
+                Action::Tell(told) => {
+                    let Some(running) = renderer.as_mut() else { return Err(TestCaseError::fail("told no renderer")) };
+                    prop_assert_eq!(told, &view, "told an old view");
+                    running.told = Some(told.clone());
+                }
+                Action::Show { output, whole } => {
+                    prop_assert!(model.held, "showed without the display");
+                    prop_assert!(model.outputs.contains(output), "showed on an output that is gone");
+                    let Some(running) = renderer.as_ref() else {
+                        return Err(TestCaseError::fail("showed without a renderer"));
+                    };
+                    let again = repaint.remove(output);
+                    prop_assert!(running.waiting.contains(output) || again, "showed a frame that was never drawn");
+                    prop_assert!(*whole || !again, "showed a part after somebody else drew");
+                    prop_assert!(model.flipping.insert(*output), "showed while a frame was on its way");
+                    prop_assert!(*whole || themed.contains(output), "showed a part over another look");
+                    themed.insert(*output);
+                    model.drawn.remove(output);
+                }
+                Action::Shown { output } => {
+                    let Some(running) = renderer.as_mut() else {
+                        return Err(TestCaseError::fail("answered no renderer"));
+                    };
+                    prop_assert!(running.waiting.remove(output), "answered a frame that was never drawn");
+                }
+                Action::Secret(SecretEdit::Insert) => {
+                    model.typed += 1;
+                    prop_assert!(model.typed <= MAX_CHARS);
+                }
+                Action::Secret(SecretEdit::Erase) => {
+                    prop_assert!(model.typed > 0, "erased nothing");
+                    model.typed -= 1;
+                }
+                Action::Secret(SecretEdit::Wipe) => model.typed = 0,
+                Action::Answer { .. } => {
+                    prop_assert!(model.held);
+                    // The answered prompt is still in front, saying that it is being checked.
+                    prop_assert!(
+                        model.typed > 0 || view.prompt.as_ref().is_some_and(|prompt| prompt.echo && prompt.checking),
+                        "sent an empty passphrase"
+                    );
+                    answered = true;
+                }
+                Action::SwitchVt(_) => prop_assert!(model.held),
+                Action::CtrlAltDelete => {}
+                Action::Exit => {
+                    prop_assert_eq!(model.typed, 0, "exited before wiping");
+                    model.exited = true;
+                }
             }
         }
+        // Every request of Plymouth's is answered at once, but a prompt
+        // that can be shown, which is answered when it is.
+        if let Event::Plymouth { connection, request } = &event
+            && !gone
+        {
+            let prompt = matches!(request, plymouth::Request::Password(_) | plymouth::Request::Question(_));
+            let own: Vec<Reply> = replies.iter().filter(|(to, _)| to == connection).map(|(_, reply)| *reply).collect();
+            // A prompt of the same connection's that can no longer be
+            // shown gets NO ANSWER after.
+            if prompt && could_prompt {
+                prop_assert!(
+                    own.is_empty() || own == [Reply::NoAnswer],
+                    "answered a prompt before anything was typed: {:?}",
+                    own
+                );
+            } else if prompt {
+                prop_assert_eq!(own, [Reply::NoAnswer]);
+            } else {
+                prop_assert!(
+                    !own.is_empty() && own[1..].iter().all(|reply| *reply == Reply::NoAnswer),
+                    "{:?} got {:?}",
+                    request,
+                    own
+                );
+            }
+        }
+        prop_assert!(!answered || model.typed == 0, "kept the passphrase after answering");
+        prop_assert_eq!(model.typed, splash.typed());
+        prop_assert!(model.ready <= 1);
+        if model.exited {
+            prop_assert!(!model.held && !model.away && !model.kept);
+            prop_assert!(renderer.is_none(), "left the renderer running");
+            prop_assert_eq!(splash.next_deadline(), None);
+            continue;
+        }
+        if let Some(running) = &renderer {
+            prop_assert_eq!(running.told.as_ref(), Some(&view), "the renderer does not know the view");
+        }
+
+        // What was typed belongs to the prompt in front, which takes keys.
+        // It stays while another VT is in front: the prompt is still open.
+        let open = view.prompt.as_ref().filter(|prompt| !prompt.checking);
+        if !(model.held || model.away) || open.is_none() {
+            prop_assert_eq!(model.typed, 0, "kept keys with no prompt to take them");
+        }
+        if let Some(prompt) = &view.prompt {
+            prop_assert_eq!(prompt.length, model.typed);
+            prop_assert!(prompt.not_after.is_none_or(|not_after| not_after > now), "showed an expired question");
+        }
+
+        // Every screen is up to date, but for frames on their way, and
+        // those that the renderer draws: the theme or the bridge frame
+        // while the plain look waits for it.
+        let plain_waits = renderer.as_ref().is_some_and(|running| running.ready || now < running.since + RENDERER_WAIT);
+        if let Some(running) = renderer.as_ref().filter(|running| !running.ready && now < running.since + RENDERER_WAIT)
+        {
+            prop_assert!(splash.next_deadline().is_some_and(|deadline| deadline <= running.since + RENDERER_WAIT));
+        }
+        if model.held {
+            for output in &model.outputs {
+                if model.flipping.contains(output) {
+                    continue;
+                }
+                if themed.contains(output) {
+                    prop_assert!(renderer.is_some(), "left a frame of a renderer that has gone");
+                    continue;
+                }
+                if plain_waits && !model.drawn.contains_key(output) {
+                    continue;
+                }
+                match model.drawn.get(output) {
+                    Some(drawn) => prop_assert_eq!(drawn, &view, "left an old frame on screen"),
+                    None => {
+                        prop_assert!(view.is_empty(), "left a prompt undrawn");
+                        prop_assert!(!model.dark.contains(output), "left an output dark");
+                    }
+                }
+            }
+        }
+
+        // A prompt nobody can see is given to the console in time.
+        if model.held && model.outputs.is_empty() && open.is_some() {
+            let deadline = splash.next_deadline();
+            prop_assert!(deadline.is_some_and(|deadline| deadline <= now + NO_SCREEN), "no deadline: {deadline:?}");
+        }
     }
+    Ok(())
 }

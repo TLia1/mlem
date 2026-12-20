@@ -1,0 +1,364 @@
+// What every splash needs, ready to be put anywhere (docs/design/themes.md,
+// "A theme from ready-made parts"). All of it goes by `Style`. Where a part
+// means the same as one of `@mrrp-widgets`, it has the same name.
+//
+// No colour here is grey, and none blends with black into a colour of the
+// kernel console's palette: the VM's camera tells text of the console by
+// those (docs/design/rendering.md, "The plain look"). They are the plain
+// look's, so that a prompt looks the same in both.
+
+import { Mlem, Frames, Prompt, PromptKind } from "@mlem";
+
+export global Style {
+    in-out property <color> accent: #89b4fa;
+    in-out property <color> ink: #e2e2ea;
+    in-out property <color> dim: #9a9ab4;
+    in-out property <color> alarm: #f08070;
+    in-out property <color> warning: #f5c97a;
+    // Behind the field.
+    in-out property <color> field: transparent;
+    in-out property <length> radius: 8px;
+    in-out property <length> title-size: 26px;
+    in-out property <length> body-size: 17px;
+}
+
+// The bridge frame's picture, where it already is: to be put straight in
+// the `Splash`. A theme that starts with it has a seamless entry.
+export component BridgeLogo inherits Image {
+    x: Mlem.bridge.rect.x;
+    y: Mlem.bridge.rect.y;
+    width: Mlem.bridge.rect.width;
+    height: Mlem.bridge.rect.height;
+    source: Mlem.bridge.image;
+    visible: Mlem.bridge.has-image;
+}
+
+// A picture from the options. `[images]` in theme.toml makes it ready for
+// the output, so it is drawn pixel for pixel: the CPU renderer scales
+// without smoothing.
+export component Logo inherits Image {
+    width: self.source.width * 1phx;
+    height: self.source.height * 1phx;
+}
+
+// A rotating mark. The CPU renderer does not rotate, so the arc itself is
+// drawn anew where it is.
+export component Spinner inherits Rectangle {
+    in property <color> ink: Style.accent;
+    in property <length> size: 32px;
+    in property <length> thickness: 3px;
+    // One turn.
+    in property <duration> period: 1100ms;
+    in property <bool> running: true;
+    // How much of the circle the arc covers.
+    in property <angle> arc: 100deg;
+    width: self.size;
+    height: self.size;
+    property <float> turns: root.running ? mod(animation-tick() / root.period, 1) : 0;
+    property <angle> start: root.turns * 360deg - 90deg;
+    property <angle> end: root.start + root.arc;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.ink.transparentize(80%);
+        stroke-width: root.thickness;
+        MoveTo { x: 50; y: 6; }
+        ArcTo { x: 50; y: 94; radius-x: 44; radius-y: 44; sweep: true; }
+        ArcTo { x: 50; y: 6; radius-x: 44; radius-y: 44; sweep: true; }
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.ink;
+        stroke-width: root.thickness;
+        MoveTo { x: 50 + 44 * cos(root.start); y: 50 + 44 * sin(root.start); }
+        ArcTo {
+            x: 50 + 44 * cos(root.end);
+            y: 50 + 44 * sin(root.end);
+            radius-x: 44;
+            radius-y: 44;
+            large-arc: root.arc > 180deg;
+            sweep: true;
+        }
+    }
+}
+
+// A picture sequence from `[sequences]`: played, looped, or, with
+// `position` from 0 to 1, bound to it.
+export component Sequence inherits Image {
+    in property <Frames> frames;
+    in property <float> position: -1;
+    in property <bool> running: true;
+    property <int> count: root.frames.images.length;
+    property <int> played: root.running ? floor(animation-tick() / 1s * root.frames.fps) : 0;
+    property <int> index: root.count == 0 ? 0
+        : root.position >= 0 ? floor(clamp(root.position, 0, 1) * (root.count - 1))
+        : root.frames.looping ? mod(root.played, root.count)
+        : min(root.played, root.count - 1);
+    source: root.count == 0 ? @image-url("") : root.frames.images[root.index];
+    width: self.source.width * 1phx;
+    height: self.source.height * 1phx;
+}
+
+// A bar, or with `ring` a circle, bound to `progress`. Without earlier
+// boots it promises no end: a part of it sweeps across.
+export component ProgressBar inherits Rectangle {
+    in property <float> value: Mlem.progress;
+    in property <bool> known: Mlem.progress-known;
+    in property <color> ink: Style.accent;
+    in property <color> track: root.ink.transparentize(80%);
+    in property <bool> ring;
+    in property <length> thickness: 4px;
+    property <float> sweep: mod(animation-tick() / 1600ms, 1);
+    property <float> shown: clamp(root.value, 0, 1);
+
+    if !root.ring: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: self.height / 2;
+        background: root.track;
+        clip: true;
+        Rectangle {
+            x: root.known ? 0 : (root.sweep * 1.4 - 0.4) * parent.width;
+            width: root.known ? parent.width * root.shown : parent.width * 0.4;
+            border-radius: self.height / 2;
+            background: root.ink;
+        }
+    }
+
+    if root.ring: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.track;
+        stroke-width: root.thickness;
+        MoveTo { x: 50; y: 4; }
+        ArcTo { x: 50; y: 96; radius-x: 46; radius-y: 46; sweep: true; }
+        ArcTo { x: 50; y: 4; radius-x: 46; radius-y: 46; sweep: true; }
+    }
+
+    if root.ring: Path {
+        property <angle> start: root.known ? -90deg : root.sweep * 360deg - 90deg;
+        property <angle> arc: root.known ? max(root.shown * 359.9deg, 0.1deg) : 90deg;
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.ink;
+        stroke-width: root.thickness;
+        MoveTo { x: 50 + 46 * cos(start); y: 50 + 46 * sin(start); }
+        ArcTo {
+            x: 50 + 46 * cos(start + arc);
+            y: 50 + 46 * sin(start + arc);
+            radius-x: 46;
+            radius-y: 46;
+            large-arc: arc > 180deg;
+            sweep: true;
+        }
+    }
+}
+
+// "fr" in a frame, when there is more than one layout.
+export component LayoutBadge inherits Rectangle {
+    in property <string> layout: Mlem.prompt.layout;
+    in property <color> ink: Style.dim;
+    visible: root.layout != "";
+    width: label.preferred-width + 12px;
+    height: label.preferred-height + 4px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.ink;
+    label := Text {
+        text: root.layout;
+        color: root.ink;
+        font-size: Style.body-size * 0.8;
+    }
+}
+
+// One of the two warnings that save most passphrases.
+export component CapsLockHint inherits Text {
+    in property <bool> on: Mlem.prompt.caps-lock;
+    visible: root.on;
+    text: @tr("Caps Lock is on");
+    color: Style.warning;
+    font-size: Style.body-size;
+}
+
+// The field: dots, or nothing, a cursor, what was typed if it may be
+// shown, and the layout.
+export component PassphraseField inherits Rectangle {
+    in property <Prompt> prompt: Mlem.prompt;
+    // False: nothing shows how much was typed.
+    in property <bool> dots: true;
+    in property <color> ink: Style.ink;
+    in property <color> border: Style.dim;
+    in property <length> dot-size: 9px;
+    in property <length> dot-step: 15px;
+    width: 360px;
+    height: 44px;
+    border-width: 2px;
+    border-color: root.border;
+    border-radius: Style.radius;
+    background: Style.field;
+    clip: true;
+    property <length> start: 16px;
+    property <length> end: badge.visible ? badge.width + 26px : 14px;
+    property <int> room: max(0, floor((root.width - root.start - root.end) / root.dot-step));
+    property <int> count: min(root.prompt.length, root.room);
+    property <bool> shows-text: root.prompt.kind == PromptKind.question && root.prompt.shown != "";
+
+    if root.shows-text: Text {
+        x: root.start;
+        width: root.width - root.start - root.end;
+        text: root.prompt.shown;
+        color: root.ink;
+        font-size: Style.body-size;
+        vertical-alignment: center;
+        horizontal-alignment: left;
+        overflow: elide;
+    }
+
+    if !root.shows-text && root.dots: Rectangle {
+        x: root.start;
+        width: root.count * root.dot-step;
+        for i in root.count: Rectangle {
+            x: i * root.dot-step;
+            width: root.dot-size;
+            height: root.dot-size;
+            border-radius: self.width / 2;
+            background: root.ink;
+        }
+    }
+
+    // Where the next character goes.
+    Rectangle {
+        visible: root.prompt.kind != PromptKind.none && root.prompt.kind != PromptKind.touch && !root.prompt.checking;
+        x: root.start + (root.dots && !root.shows-text ? root.count * root.dot-step : 0);
+        width: 2px;
+        height: root.height * 0.45;
+        background: root.ink.transparentize(40%);
+    }
+
+    badge := LayoutBadge {
+        x: root.width - self.width - 12px;
+        layout: root.prompt.layout;
+    }
+}
+
+// The field with its question, and what has to be said about it: a wrong
+// answer, Caps Lock, the other disks waiting.
+export component PromptCard inherits VerticalLayout {
+    in property <Prompt> prompt: Mlem.prompt;
+    in property <bool> dots: true;
+    in property <color> ink: Style.ink;
+    in property <length> field-width: 360px;
+    alignment: start;
+    spacing: 0;
+    visible: root.prompt.kind != PromptKind.none;
+
+    property <string> noun: root.prompt.kind == PromptKind.passphrase ? @tr("passphrase")
+        : root.prompt.kind == PromptKind.recovery-key ? @tr("recovery key")
+        : root.prompt.kind == PromptKind.pin ? @tr("PIN")
+        : @tr("answer");
+    property <string> label: root.prompt.target == "" ? ""
+        : root.prompt.kind == PromptKind.passphrase ? @tr("Passphrase")
+        : root.prompt.kind == PromptKind.recovery-key ? @tr("Recovery key")
+        : root.prompt.kind == PromptKind.pin ? @tr("PIN")
+        : "";
+
+    Text {
+        text: root.prompt.target != "" ? root.prompt.target : root.prompt.message;
+        color: root.ink;
+        font-size: Style.title-size;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.label;
+        color: Style.dim;
+        font-size: Style.body-size;
+        horizontal-alignment: center;
+    }
+    Rectangle { height: 10px; }
+    HorizontalLayout {
+        alignment: center;
+        if root.prompt.kind == PromptKind.touch: Text {
+            text: @tr("Touch your security key");
+            color: Style.dim;
+            font-size: Style.body-size;
+        }
+        if root.prompt.kind != PromptKind.touch: PassphraseField {
+            width: root.field-width;
+            prompt: root.prompt;
+            dots: root.dots;
+            ink: root.ink;
+        }
+    }
+    Rectangle { height: 18px; }
+    if root.prompt.checking: Text {
+        text: @tr("Checking…");
+        color: Style.dim;
+        font-size: Style.body-size;
+        horizontal-alignment: center;
+    }
+    if !root.prompt.checking && root.prompt.failed > 0: Text {
+        text: @tr("Wrong {}, try again", root.noun);
+        color: Style.alarm;
+        font-size: Style.body-size;
+        horizontal-alignment: center;
+    }
+    CapsLockHint {
+        on: root.prompt.caps-lock;
+        horizontal-alignment: center;
+    }
+    if root.prompt.waiting > 0: Text {
+        text: root.prompt.waiting == 1 ? @tr("One more disk waits") : @tr("More disks wait");
+        color: Style.dim;
+        font-size: Style.body-size;
+        horizontal-alignment: center;
+    }
+}
+
+// What units have asked to show, the newest at the bottom.
+export component Messages inherits VerticalLayout {
+    in property <[string]> messages: Mlem.messages;
+    in property <color> color: Style.ink;
+    in property <int> most: 4;
+    alignment: end;
+    spacing: 4px;
+    for message[index] in root.messages: Text {
+        visible: index >= root.messages.length - root.most;
+        text: message;
+        color: root.color;
+        font-size: Style.body-size;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+}
+
+// The log, as Esc shows it: the newest lines at the bottom, as many as fit.
+export component Details inherits Rectangle {
+    in property <[string]> lines: Mlem.log;
+    in property <color> text: Style.ink;
+    in property <length> font-size: 14px;
+    background: #0c0c14;
+    clip: true;
+    VerticalLayout {
+        padding: 16px;
+        alignment: end;
+        for line in root.lines: Text {
+            text: line;
+            color: root.text;
+            font-family: "monospace";
+            font-size: root.font-size;
+            overflow: elide;
+        }
+    }
+}

@@ -1,0 +1,116 @@
+// What a theme can know (docs/design/themes.md, "The @mlem interface").
+// Everything is `in`: a theme reads it and cannot change it. Mlem sets it
+// on every output's copy of the theme.
+
+export enum Phase {
+    boot,
+    shutdown,
+    reboot,
+    update,
+    firmware-update,
+}
+
+export enum PromptKind {
+    // Nothing is asked.
+    none,
+    passphrase,
+    recovery-key,
+    pin,
+    // A key that has to be touched: no field.
+    touch,
+    // Anything else systemd asks. Its answer may be shown.
+    question,
+}
+
+export struct Prompt {
+    kind: PromptKind,
+    // systemd's question.
+    message: string,
+    // The disk's name, "root". Empty if systemd names none.
+    target: string,
+    // Characters typed; never what they are.
+    length: int,
+    // What was typed, only for a question that may be shown.
+    shown: string,
+    // Wrong answers so far.
+    failed: int,
+    // The answer is being tried.
+    checking: bool,
+    caps-lock: bool,
+    // "fr", when there is more than one layout.
+    layout: string,
+    // Until the question expires, in whole seconds; 0 for never.
+    expires: duration,
+    // Further disks behind this one.
+    waiting: int,
+}
+
+// A place on the output, in logical pixels.
+export struct Area {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+// What the screen showed before the theme (docs/design/handoff.md).
+export struct Bridge {
+    color: color,
+    // The bridge frame's picture, or none.
+    image: image,
+    has-image: bool,
+    // Where it is.
+    rect: Area,
+}
+
+export struct Monitor {
+    width: length,
+    height: length,
+    // Physical pixels for each logical one.
+    scale: float,
+    // Clockwise, in degrees: 0, 90, 180 or 270.
+    rotation: int,
+    // The output that the prompt is on.
+    primary: bool,
+}
+
+// From /etc/os-release.
+export struct OsRelease {
+    name: string,
+    pretty-name: string,
+    ansi-color: string,
+    version-id: string,
+}
+
+// A picture sequence from `[sequences]` in theme.toml.
+export struct Frames {
+    images: [image],
+    fps: float,
+    looping: bool,
+}
+
+export global Mlem {
+    in property <Phase> phase;
+    // 0 to 1: how far this boot has come compared with the last ones.
+    in property <float> progress;
+    // False on the first boot after the theme changed.
+    in property <bool> progress-known;
+    // The unit that started last, as systemd names it.
+    in property <string> status;
+    // From display-message, newest last.
+    in property <[string]> messages;
+    in property <Prompt> prompt;
+    in property <Bridge> bridge;
+    in property <Monitor> monitor;
+    // Esc shows the log.
+    in property <bool> details;
+    // What the details view shows, newest last.
+    in property <[string]> log;
+    in property <OsRelease> os;
+    // Catnip booted a read-only snapshot.
+    in property <bool> snapshot;
+    // A display manager is about to take over.
+    in property <bool> leaving;
+    // Offline updates, 0 to 1.
+    in property <float> update-progress;
+}

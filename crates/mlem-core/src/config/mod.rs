@@ -6,9 +6,11 @@
 //!
 //! `mlem bundle` reads the files, in the order of [`is_fragment`], and puts
 //! what they make into the bundle with [`Config::to_toml`]; `mlemd` reads it
-//! back from there with the same code. Nothing here opens a file.
+//! back from there with the same code. Nothing here opens a file but
+//! [`theme::ThemeFile::load`].
 
 mod reader;
+pub mod theme;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -118,7 +120,7 @@ pub struct Plain {
 }
 
 /// A value of any type that TOML and themes have in common.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Loose {
     Text(String),
     Number(f64),
@@ -373,6 +375,27 @@ impl Loose {
                     .collect::<Result<_, Mistake>>()?,
             ),
         })
+    }
+
+    /// Every text in it, also in its lists and tables.
+    pub fn texts(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        match self {
+            Self::Text(text) => Box::new(std::iter::once(text.as_str())),
+            Self::List(items) => Box::new(items.iter().flat_map(Self::texts)),
+            Self::Table(fields) => Box::new(fields.values().flat_map(Self::texts)),
+            Self::Number(_) | Self::Truth(_) => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// What kind of value it is, for messages: "a string".
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Text(_) => "a string",
+            Self::Number(_) => "a number",
+            Self::Truth(_) => "true or false",
+            Self::List(_) => "a list",
+            Self::Table(_) => "a table",
+        }
     }
 
     fn to_toml(&self) -> String {

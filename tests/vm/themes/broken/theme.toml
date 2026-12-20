@@ -1,0 +1,4 @@
+# A theme that does not compile, for the scenario broken-theme
+# (docs/development/testing.md): mlem bundle leaves it out and says why.
+[theme]
+name = "Broken"

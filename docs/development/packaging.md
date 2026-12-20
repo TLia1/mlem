@@ -68,14 +68,18 @@ The `no-quit` and `to-getty` scenarios boot with them *(VM)*.
 `packaging/initcpio/install/mlem`, which the test VM's initramfs is built with (`cargo xtask vm`), with the run's programs in the place of the package's. In `build()`:
 
 1. If the `systemd` hook has not put systemd in the image, it says so with `error`, adds nothing, and returns 0.
-2. `add_binary /usr/lib/mlem/mlemd`, with its libraries.
+2. `add_binary /usr/lib/mlem/mlemd`, with its libraries, and `add_file /usr/lib/mlem/mlem-renderer`: the renderer is static, so it needs no `add_binary` and no libraries.
 3. `/usr/bin/plymouth` as a link to `mlemd`, for the units that run `plymouth --wait quit` in the initramfs.
 4. `mlem.service`, and its link in `sysinit.target.wants`.
 5. `mlem bundle` into a folder of `mktemp`, and the bundle as `/usr/lib/mlem/bundle`. If `mlem bundle` fails, the hook says so with `warning`, and `mlemd` starts with its defaults.
 
 It returns 0 on every path: an image that is not written after a kernel update is a machine that does not boot. `mlem bundle` itself never fails on a wrong setting: the setting has its default, and the problem is printed (`mlem check` prints the same).
 
-From M4, `mlem-renderer` too. It is static, so it needs no `add_binary` and no libraries. The DRM and keyboard drivers come from the `kms` and `keyboard` hooks, as with Plymouth.
+The DRM and keyboard drivers come from the `kms` and `keyboard` hooks, as with Plymouth.
+
+The theme that `splash.theme` names goes into the bundle with its files, from `/etc/mlem/themes`, or else `/usr/share/mlem/themes`. `mlem bundle` compiles it first, as the renderer would: a theme that does not compile is left out, the bundle's log says why, and the default theme, which is in the renderer, is shown. The dracut module (`packaging/dracut/90mlem`) adds the same files.
+
+The renderer is built for `x86_64-unknown-linux-gnu` with `+crt-static`, and finds no fonts on the system (Slint's `fontconfig-dlopen` finds no `libfontconfig` in a static program). It is 15.7 MB, stripped *(laptop)*. [`cargo xtask size`](README.md) says what that costs the initramfs.
 
 ## For other distributions
 

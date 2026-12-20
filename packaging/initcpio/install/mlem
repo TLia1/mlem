@@ -20,6 +20,9 @@ build() {
     fi
 
     add_binary "$lib/mlemd" /usr/lib/mlem/mlemd
+    # Static, with no libraries: it is started from an open file, and runs
+    # on after the switch to the real root, where the initramfs has gone.
+    add_file "$lib/mlem-renderer" /usr/lib/mlem/mlem-renderer 755
     # mlemd is Plymouth's command when it is called by that name:
     # emergency.service runs `plymouth --wait quit` here.
     add_symlink /usr/bin/plymouth /usr/lib/mlem/mlemd

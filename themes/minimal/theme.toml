@@ -1,0 +1,15 @@
+# As little as can be: a colour, a line along the bottom that fills as the
+# boot goes on, and a field.
+
+[theme]
+name = "Minimal"
+api = 1
+slint = "1.19"
+entry = "theme.slint"
+
+[defaults]
+backdrop = "#101018"
+accent = "#89b4fa"
+
+[transitions]
+entry = "fade 600ms"

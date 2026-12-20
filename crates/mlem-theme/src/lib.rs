@@ -1,6 +1,636 @@
-//! Loads a theme: Slint, the `@mlem` interface, options, pictures and
-//! sequences (docs/design/themes.md). Shared by the renderer, the previewer
-//! and `mlem`, so that a theme that works in a window works at boot. M4
-//! writes it.
+//! Loads a theme and shows Mlem's state in it (docs/design/themes.md).
+//!
+//! The renderer, `mlem-preview` and `mlem check` all do it with this, so
+//! they agree about what a theme is and what it looks like. Mrrp's
+//! `mrrp-theme` is its model: what they share is copied, not depended on
+//! (docs/development/milestones.md, M4).
 
 #![forbid(unsafe_code)]
+
+mod fonts;
+mod images;
+mod options;
+pub mod pixels;
+mod source;
+mod view;
+mod window;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use mlem_core::config::theme::{FADE_MS, Recipe, THEME_FILE, Transition, matches};
+use mlem_core::config::{Loose, Problem, Severity};
+use mlem_core::renderer::{OsRelease, Rect, View};
+use slint::platform::software_renderer::MinimalSoftwareWindow;
+use slint::{ModelRc, PlatformError, VecModel};
+use slint_interpreter::{ComponentDefinition, ComponentHandle, ComponentInstance, Value};
+
+pub use fonts::Fonts;
+pub use images::Images;
+pub use options::Described;
+pub use pixels::{Frame, Xrgb};
+pub use source::{COMPONENT, Source, installed};
+pub use window::Windows;
+
+use options::Refused;
+
+/// The global that every theme reads.
+const GLOBAL: &str = "Mlem";
+
+/// Where the options that `mlem.toml` gives are said to be.
+const CONFIG: &str = "mlem.toml";
+
+/// A theme, ready to be shown on any number of outputs.
+pub struct Theme {
+    source: Source,
+    definition: ComponentDefinition,
+    /// What is set, by `mlem.toml` or by the theme's own file.
+    options: BTreeMap<String, Loose>,
+    /// Those of them that `mlem.toml` sets.
+    given: BTreeMap<String, Loose>,
+    images: Rc<RefCell<Images>>,
+    os: OsRelease,
+    problems: RefCell<Vec<Problem>>,
+}
+
+/// Where a theme is shown: the size in pixels, how many of them are one of
+/// the theme's own, and whether the prompt is there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub primary: bool,
+}
+
+/// What the output shows before the theme: the bridge frame, or the plain
+/// look after a renderer that failed.
+#[derive(Debug, Clone)]
+pub struct Before {
+    pub colour: [u8; 3],
+    pub frame: Frame,
+    /// Where the bridge frame's picture is, in pixels.
+    pub picture: Option<Rect>,
+}
+
+/// What a frame changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drawn {
+    pub damage: Vec<Rect>,
+    /// It belongs to the entry, which assumes the bridge frame before it.
+    pub entering: bool,
+}
+
+impl Theme {
+    /// Compiles a theme. `given` are the options from `mlem.toml`. If it is
+    /// broken, the first of the problems says why.
+    pub fn load(source: Source, given: &BTreeMap<String, Loose>, os: OsRelease) -> Result<Self, Vec<Problem>> {
+        let (definition, warnings) = source.compile()?;
+        let mut options = source.file().defaults.clone();
+        options.extend(given.iter().map(|(name, value)| (name.clone(), value.clone())));
+        let problems = source.problems().iter().cloned().chain(warnings).collect();
+        Ok(Self {
+            source,
+            definition,
+            options,
+            given: given.clone(),
+            images: Rc::default(),
+            os,
+            problems: RefCell::new(problems),
+        })
+    }
+
+    /// The theme that is part of the program, with nothing set.
+    pub fn built_in() -> Result<Self, Vec<Problem>> {
+        Self::load(Source::built_in(), &BTreeMap::new(), OsRelease::default())
+    }
+
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// What is wrong with it. Which options do not fit is only known when it
+    /// has been shown.
+    pub fn problems(&self) -> Vec<Problem> {
+        self.problems.borrow().clone()
+    }
+
+    /// The contents of the fonts it names, for [`Fonts::new`].
+    pub fn font_files(source: &Source) -> (Vec<Vec<u8>>, Vec<Problem>) {
+        let mut files = Vec::new();
+        let mut problems = Vec::new();
+        for name in &source.file().fonts {
+            match source.read(name) {
+                Ok(data) => files.push(data),
+                Err(e) => problems.push(Problem {
+                    file: source.path(THEME_FILE),
+                    place: None,
+                    severity: Severity::Error,
+                    message: format!("fonts.files: {name}: {e}"),
+                }),
+            }
+        }
+        (files, problems)
+    }
+
+    /// Shows the theme on an output that shows `before` now. Nothing of it is
+    /// drawn before [`Screen::enter`].
+    pub fn show(&self, windows: &Windows, monitor: Monitor, before: Before) -> Result<Screen, PlatformError> {
+        let (window, instance) = self.create(windows, monitor)?;
+        let set = |name, value| instance.set_global_property(GLOBAL, name, value).expect("the interface has this");
+        let scale = monitor.scale;
+        let logical = |rect: Rect| [rect.x, rect.y, rect.width, rect.height].map(|n| n as f32 / scale);
+        let picture = before.picture.and_then(|rect| Some((before.frame.crop(rect)?, logical(rect))));
+        let (image, rect) = picture.map_or((None, [0.0; 4]), |(image, rect)| (Some(image), rect));
+        set("bridge", view::bridge(before.colour, image, rect));
+        let (width, height) = (monitor.width as f32 / scale, monitor.height as f32 / scale);
+        set("monitor", view::monitor(width, height, scale, monitor.primary));
+        set("os", view::os(&self.os));
+        instance.show()?;
+        let entry = match self.source.file().entry_transition {
+            Transition::Fade(0) => Entry::Waiting(Plan::Own(Duration::ZERO)),
+            Transition::Fade(ms) => {
+                Entry::Waiting(Plan::Fade(Box::new(before.frame), Duration::from_millis(ms.into())))
+            }
+            Transition::Own => Entry::Waiting(Plan::Own(Duration::from_millis(FADE_MS.into()))),
+        };
+        let shown = None;
+        let frame = Frame::new(monitor.width, monitor.height);
+        Ok(Screen { window, instance, windows: windows.clone(), monitor, frame, entry, shown })
+    }
+
+    /// Every option it has, with what it is set to.
+    pub fn options(&self, windows: &Windows) -> Result<Vec<Described>, PlatformError> {
+        let monitor = Monitor { width: 1920, height: 1080, scale: 1.0, primary: true };
+        let (_, instance) = self.create(windows, monitor)?;
+        let mut described = options::describe(&self.definition, &instance);
+        // What has been made of a picture does not say where it was.
+        for option in &mut described {
+            if let Some(Loose::Text(text)) = self.options.get(&option.name)
+                && option.value == "\"\""
+            {
+                option.value = mlem_core::config::quoted(text);
+            }
+        }
+        Ok(described)
+    }
+
+    /// Creates it with its options. Nothing has been drawn yet, so nobody
+    /// sees what they were before.
+    fn create(
+        &self,
+        windows: &Windows,
+        monitor: Monitor,
+    ) -> Result<(Rc<MinimalSoftwareWindow>, ComponentInstance), PlatformError> {
+        let window = windows.prepare(monitor);
+        let instance = self.definition.create()?;
+        let mut images = self.images.borrow_mut();
+        let file = self.source.file();
+        // Without those that do not fit.
+        let mut used = self.options.clone();
+        for (name, value) in &self.options {
+            // It is made from another one, and that may say so.
+            let recipe = file.images.get(name).filter(|recipe| recipe.from.is_none());
+            let mut fits = |value: &Loose, from_config: bool| {
+                let mut load = |path: &str| images.file(&self.source, path, recipe.map(|recipe| (recipe, monitor)));
+                let refused = match options::set((&self.definition, &instance), name, value, &mut load) {
+                    Ok(()) => return true,
+                    Err(Refused::Unknown(why) | Refused::Wrong(why)) => why,
+                };
+                let (file, message) = if from_config {
+                    (PathBuf::from(CONFIG), format!("theme_options.{name}: {refused}"))
+                } else {
+                    (self.source.path(THEME_FILE), format!("defaults.{name}: {refused}"))
+                };
+                self.report(Problem { file, place: None, severity: Severity::Error, message });
+                false
+            };
+            let from_config = self.given.get(name) == Some(value);
+            if fits(value, from_config) {
+                continue;
+            }
+            // What it is if `mlem.toml` says nothing.
+            let default = file.defaults.get(name).filter(|default| *default != value);
+            match default.filter(|default| fits(default, false)) {
+                Some(default) => used.insert(name.clone(), default.clone()),
+                None => used.remove(name),
+            };
+        }
+        for (name, recipe) in &file.images {
+            let from = recipe.from.as_ref().unwrap_or(name);
+            let path = match used.get(from) {
+                // Done above.
+                Some(_) if recipe.from.is_none() => continue,
+                Some(Loose::Text(path)) if path.is_empty() => continue,
+                Some(Loose::Text(path)) => path.clone(),
+                _ => {
+                    self.report(self.about(format!("images.{name}: {from} names no picture of the theme's")));
+                    continue;
+                }
+            };
+            match images.file(&self.source, &path, Some((recipe, monitor))) {
+                Ok(image) => {
+                    if instance.set_property(name, Value::Image(image)).is_err() {
+                        self.report(self.about(format!("images.{name}: the theme has no such picture")));
+                    }
+                }
+                Err(e) => self.report(self.about(format!("images.{name}: {e}"))),
+            }
+        }
+        for (name, sequence) in &file.sequences {
+            let folder = sequence.files.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let names: Vec<String> =
+                self.source.list(folder).into_iter().filter(|file| matches(&sequence.files, file)).collect();
+            if names.is_empty() {
+                self.report(self.about(format!("sequences.{name}: no file is {}", sequence.files)));
+                continue;
+            }
+            let recipe = Recipe { size: sequence.size, ..Recipe::default() };
+            let mut frames = Vec::new();
+            for file in &names {
+                match images.file(&self.source, file, Some((&recipe, monitor))) {
+                    Ok(image) => frames.push(Value::Image(image)),
+                    Err(e) => self.report(self.about(format!("sequences.{name}: {e}"))),
+                }
+            }
+            let value = Value::Struct(
+                [
+                    ("images", Value::Model(ModelRc::new(VecModel::from(frames)))),
+                    ("fps", Value::Number(f64::from(sequence.fps))),
+                    ("looping", Value::Bool(sequence.looping)),
+                ]
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+            );
+            if instance.set_property(name, value).is_err() {
+                let message = format!("sequences.{name}: the theme has no property <Frames> {name}");
+                self.report(self.about(message));
+            }
+        }
+        images.settle();
+        Ok((window, instance))
+    }
+
+    fn about(&self, message: String) -> Problem {
+        Problem { file: self.source.path(THEME_FILE), place: None, severity: Severity::Error, message }
+    }
+
+    /// Once, however many outputs there are.
+    fn report(&self, problem: Problem) {
+        let mut problems = self.problems.borrow_mut();
+        if !problems.contains(&problem) {
+            problems.push(problem);
+        }
+    }
+}
+
+impl fmt::Debug for Theme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Theme").field("name", &self.source.name()).finish()
+    }
+}
+
+/// How the theme comes in.
+enum Plan {
+    /// Mixed with what was there before, for so long.
+    Fade(Box<Frame>, Duration),
+    /// The theme does it itself, and its frames belong to the entry for so long.
+    Own(Duration),
+}
+
+enum Entry {
+    /// The output still shows what it showed before.
+    Waiting(Plan),
+    /// Since that time of the windows' clock.
+    Going(Plan, Duration),
+    Done,
+}
+
+/// A theme on one output.
+pub struct Screen {
+    window: Rc<MinimalSoftwareWindow>,
+    instance: ComponentInstance,
+    windows: Windows,
+    monitor: Monitor,
+    /// The theme's own pixels. Slint draws only what changed in them.
+    frame: Frame,
+    entry: Entry,
+    /// What it shows, and the prompt as it was set.
+    shown: Option<(View, Value)>,
+}
+
+impl Screen {
+    pub fn monitor(&self) -> Monitor {
+        self.monitor
+    }
+
+    /// Shows `view`, by changing only what is different. `now` is
+    /// `CLOCK_MONOTONIC`, for the time until a question expires.
+    pub fn update(&mut self, view: &View, now: Duration) {
+        for (name, value) in view::changes(view, self.shown.as_ref(), now) {
+            self.instance.set_global_property(GLOBAL, name, value).expect("the interface has this property");
+        }
+        self.shown = Some((view.clone(), view::prompt(view.prompt.as_ref(), now)));
+    }
+
+    /// The time until a question expires goes on. A theme that shows it is
+    /// drawn again.
+    pub fn tick(&mut self, now: Duration) {
+        let Some((view, before)) = &self.shown else { return };
+        if view.prompt.as_ref().is_some_and(|prompt| prompt.expires_at_ms.is_some()) {
+            let prompt = view::prompt(view.prompt.as_ref(), now);
+            if prompt != *before {
+                self.instance.set_global_property(GLOBAL, "prompt", prompt.clone()).expect("the interface has this");
+                self.shown.as_mut().expect("shown").1 = prompt;
+            }
+        }
+    }
+
+    /// Begins the entry: from now on, frames are drawn, and the clock runs.
+    pub fn enter(&mut self) {
+        self.windows.go();
+        let now = self.windows.now();
+        let entry = std::mem::replace(&mut self.entry, Entry::Done);
+        self.entry = match entry {
+            Entry::Waiting(plan) => Entry::Going(plan, now),
+            other => other,
+        };
+    }
+
+    /// Comes in at once, without the entry: its first frame is all of it.
+    /// The theme's own animations start as they would with the entry.
+    pub fn skip_entry(&mut self) {
+        self.windows.go();
+        self.entry = Entry::Going(Plan::Own(Duration::ZERO), self.windows.now());
+    }
+
+    pub fn has_entered(&self) -> bool {
+        !matches!(self.entry, Entry::Waiting(_))
+    }
+
+    /// Whether it will look different without a change of state: an
+    /// animation, or the entry.
+    pub fn is_moving(&self) -> bool {
+        matches!(self.entry, Entry::Going(..)) || self.window.has_active_animations()
+    }
+
+    /// Draws what changed into `target`, an output's pixels with `stride`
+    /// pixels a row. None if nothing changed.
+    pub fn draw(&mut self, target: &mut [Xrgb], stride: usize) -> Option<Drawn> {
+        if matches!(self.entry, Entry::Waiting(_)) {
+            return None;
+        }
+        slint::platform::update_timers_and_animations();
+        let (width, height) = (self.monitor.width, self.monitor.height);
+        let mut damage = Vec::new();
+        let frame = &mut self.frame;
+        self.window.draw_if_needed(|renderer| {
+            let region = renderer.render(&mut frame.pixels, width as usize);
+            damage.extend(region.iter().filter_map(|(at, size)| {
+                let rect = Rect {
+                    x: u32::try_from(at.x).ok()?,
+                    y: u32::try_from(at.y).ok()?,
+                    width: size.width,
+                    height: size.height,
+                };
+                rect.clipped(width, height)
+            }));
+        });
+        let now = self.windows.now();
+        let whole = Rect { x: 0, y: 0, width, height };
+        let (drawn, next) = match std::mem::replace(&mut self.entry, Entry::Done) {
+            // Its last frame is the theme's own, and says that the entry is over.
+            Entry::Going(Plan::Fade(before, length), began) => {
+                let gone = now.saturating_sub(began);
+                let amount = (gone.as_secs_f64() / length.as_secs_f64() * 255.0).clamp(0.0, 255.0) as u8;
+                pixels::fade(&before, &self.frame, amount, target, stride);
+                let entering = amount < u8::MAX;
+                let next = if entering { Entry::Going(Plan::Fade(before, length), began) } else { Entry::Done };
+                (Some(Drawn { damage: vec![whole], entering }), next)
+            }
+            Entry::Going(Plan::Own(length), began) if now.saturating_sub(began) >= length => {
+                pixels::copy(&self.frame, target, stride, &[whole]);
+                (Some(Drawn { damage: vec![whole], entering: false }), Entry::Done)
+            }
+            Entry::Going(Plan::Own(length), began) => {
+                pixels::copy(&self.frame, target, stride, &damage);
+                let next = Entry::Going(Plan::Own(length), began);
+                (Some(Drawn { damage, entering: true }).filter(|drawn| !drawn.damage.is_empty()), next)
+            }
+            Entry::Done => {
+                pixels::copy(&self.frame, target, stride, &damage);
+                (Some(Drawn { damage, entering: false }).filter(|drawn| !drawn.damage.is_empty()), Entry::Done)
+            }
+            Entry::Waiting(_) => unreachable!("returned above"),
+        };
+        self.entry = next;
+        drawn
+    }
+
+    /// The theme's own pixels, all of them, as it would show them now.
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    /// A property of the theme's own, for tests and the previewer.
+    pub fn get(&self, name: &str) -> Option<Value> {
+        self.instance.get_property(name).ok()
+    }
+}
+
+impl fmt::Debug for Screen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Screen").field("monitor", &self.monitor).finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use mlem_core::plain::TEXT;
+    use mlem_core::renderer::{Prompt, PromptKind};
+
+    use super::*;
+
+    const MONITOR: Monitor = Monitor { width: 640, height: 400, scale: 1.0, primary: true };
+
+    /// Each test has a thread of its own, and Slint a platform for each.
+    fn windows() -> Windows {
+        Fonts::built_in().install().unwrap();
+        Windows::install().unwrap()
+    }
+
+    fn bundled(name: &str) -> Theme {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes").join(name);
+        Theme::load(Source::at(&folder), &BTreeMap::new(), OsRelease::default()).unwrap()
+    }
+
+    /// The bridge frame: a colour, and a white square in the middle.
+    fn bridge(colour: [u8; 3]) -> Before {
+        let mut frame = Frame::new(MONITOR.width, MONITOR.height);
+        frame.pixels.fill(Xrgb::new(colour[0], colour[1], colour[2]));
+        let picture = Rect { x: 280, y: 160, width: 80, height: 80 };
+        for y in picture.y..picture.y + picture.height {
+            for x in picture.x..picture.x + picture.width {
+                frame.pixels[(y * MONITOR.width + x) as usize] = Xrgb::new(255, 255, 255);
+            }
+        }
+        Before { colour, frame, picture: Some(picture) }
+    }
+
+    fn prompt(length: u32) -> View {
+        View {
+            prompt: Some(Prompt {
+                kind: PromptKind::Passphrase,
+                message: "Please enter passphrase for disk root:".into(),
+                target: "root".into(),
+                length,
+                shown: String::new(),
+                failed: 0,
+                checking: false,
+                caps_lock: false,
+                layout: String::new(),
+                expires_at_ms: None,
+                waiting: 0,
+            }),
+            ..View::default()
+        }
+    }
+
+    struct Output {
+        screen: Screen,
+        pixels: Vec<Xrgb>,
+    }
+
+    impl Output {
+        fn new(theme: &Theme, windows: &Windows, before: Before) -> Self {
+            let pixels = before.frame.pixels.clone();
+            Self { screen: theme.show(windows, MONITOR, before).unwrap(), pixels }
+        }
+
+        fn draw(&mut self) -> Option<Drawn> {
+            self.screen.draw(&mut self.pixels, MONITOR.width as usize)
+        }
+
+        fn count(&self, [red, green, blue]: [u8; 3]) -> usize {
+            self.pixels.iter().filter(|pixel| **pixel == Xrgb::new(red, green, blue)).count()
+        }
+    }
+
+    fn text() -> [u8; 3] {
+        [TEXT.0, TEXT.1, TEXT.2]
+    }
+
+    #[test]
+    fn the_default_theme_fades_in_and_takes_a_passphrase() {
+        let windows = windows();
+        let theme = Theme::built_in().unwrap();
+        let mut output = Output::new(&theme, &windows, bridge([0, 0, 0]));
+        assert_eq!(output.draw(), None, "nothing before the entry");
+        output.screen.enter();
+        windows.stop_time(Duration::ZERO);
+        let first = output.draw().unwrap();
+        assert!(first.entering);
+        assert_eq!(output.pixels, bridge([0, 0, 0]).frame.pixels, "the fade begins at the bridge frame");
+        output.screen.update(&prompt(4), Duration::ZERO);
+        windows.stop_time(Duration::from_millis(200));
+        assert!(output.draw().unwrap().entering);
+        windows.stop_time(Duration::from_millis(1000));
+        assert!(!output.draw().unwrap().entering, "the last frame of the fade is the theme's own");
+        windows.stop_time(Duration::from_millis(1100));
+        assert_eq!(output.draw(), None, "nothing moves");
+        assert!(output.count(text()) > 40, "the prompt is in the plain look's colour");
+        assert_eq!(output.pixels, output.screen.frame().pixels);
+        assert_eq!(theme.problems(), []);
+        // A key changes a little of it.
+        output.screen.update(&prompt(5), Duration::ZERO);
+        windows.stop_time(Duration::from_millis(1200));
+        let drawn = output.draw().unwrap();
+        // The prompt is one property, so all of the card is drawn again.
+        let area: u32 = drawn.damage.iter().map(|rect| rect.width * rect.height).sum();
+        assert!(area < MONITOR.width * MONITOR.height * 6 / 10, "{:?}", drawn.damage);
+    }
+
+    #[test]
+    fn rise_starts_from_the_bridge_frame() {
+        let windows = windows();
+        let theme = bundled("rise");
+        let before = bridge([10, 20, 60]);
+        let mut output = Output::new(&theme, &windows, before.clone());
+        output.screen.enter();
+        windows.stop_time(Duration::ZERO);
+        output.draw();
+        assert!(output.pixels == before.frame.pixels, "the first frame is the bridge frame");
+        // Frame after frame, as the renderer draws them.
+        windows.stop_time(Duration::from_millis(16));
+        output.draw();
+        windows.stop_time(Duration::from_millis(300));
+        assert!(output.draw().is_some_and(|drawn| drawn.entering));
+        assert!(output.pixels != before.frame.pixels, "it moves");
+        windows.stop_time(Duration::from_millis(2000));
+        assert!(output.draw().is_some_and(|drawn| !drawn.entering));
+        assert_eq!(theme.problems(), []);
+        // The picture has risen.
+        let white = |y: u32| output.pixels[(y * MONITOR.width + 320) as usize] == Xrgb::new(255, 255, 255);
+        assert!(white(160 - 72) && !white(239), "risen by 72 pixels");
+        let Some(Value::Struct(pulse)) = output.screen.get("pulse") else { panic!("no pulse") };
+        let Some(Value::Model(images)) = pulse.get_field("images") else { panic!("no images") };
+        assert_eq!(slint::Model::row_count(images), 24);
+    }
+
+    #[test]
+    fn minimal_shows_a_field() {
+        let windows = windows();
+        let theme = bundled("minimal");
+        let mut output = Output::new(&theme, &windows, bridge([0, 0, 0]));
+        output.screen.enter();
+        output.screen.update(&prompt(6), Duration::ZERO);
+        windows.stop_time(Duration::from_millis(2000));
+        output.draw();
+        assert_eq!(theme.problems(), []);
+        assert!(output.count([0x10, 0x10, 0x18]) > output.pixels.len() / 2, "its own background");
+        assert!(output.count(text()) > 40);
+    }
+
+    #[test]
+    fn options_that_do_not_fit_are_said_once() {
+        let windows = windows();
+        let given = BTreeMap::from([
+            ("accent".to_owned(), Loose::Text("blue".into())),
+            ("spinner-size".to_owned(), Loose::Number(40.0)),
+            ("no-such-option".to_owned(), Loose::Truth(true)),
+        ]);
+        let theme = Theme::load(Source::built_in(), &given, OsRelease::default()).unwrap();
+        for _ in 0..2 {
+            theme.show(&windows, MONITOR, bridge([0, 0, 0])).unwrap();
+        }
+        let problems: Vec<String> = theme.problems().iter().map(ToString::to_string).collect();
+        assert_eq!(problems.len(), 2, "{problems:#?}");
+        assert!(problems[0].starts_with("mlem.toml: theme_options.accent: expected a colour"), "{problems:#?}");
+        assert!(problems[1].starts_with("mlem.toml: theme_options.no-such-option: the theme has no option"));
+        let described = theme.options(&windows).unwrap();
+        assert!(described.iter().any(|option| option.name == "spinner-size" && option.value == "40"), "{described:?}");
+    }
+
+    #[test]
+    fn a_broken_theme_says_why() {
+        let folder = std::env::temp_dir().join(format!("mlem-theme-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let problems = |text: &str| {
+            std::fs::write(folder.join("theme.slint"), text).unwrap();
+            let problems = Theme::load(Source::at(&folder), &BTreeMap::new(), OsRelease::default()).unwrap_err();
+            problems.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let syntax = problems("export component Splash inherits Window {\n  width: 3apples;\n}\n");
+        assert!(syntax[0].starts_with("theme.slint:2:10 "), "{syntax:?}");
+        let none = problems("export component Greeter inherits Window { }\n");
+        assert!(none[0].starts_with("theme.slint") && none[0].contains("Splash"), "{none:?}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

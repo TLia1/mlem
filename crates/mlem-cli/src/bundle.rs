@@ -1,7 +1,8 @@
 //! `mlem bundle`: the one file in the initramfs with what `mlemd` needs
 //! from the system (docs/design/configuration.md, "The bundle"). M1 puts
 //! in the keymap and the Compose table (docs/design/input.md, "Keymap"),
-//! M2 the settings, M3 the bridge frame's pictures ([`crate::handoff`]).
+//! M2 the settings, M3 the bridge frame's pictures ([`crate::handoff`]),
+//! M4 the theme's files (docs/design/themes.md, "Theme folder").
 //!
 //! It never fails: an initramfs hook that stops would leave a machine
 //! without an initramfs. Whatever cannot be had is left out, and `mlemd`
@@ -12,8 +13,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mlem_core::bundle::{self, names};
-use mlem_core::config::Severity;
+use std::collections::BTreeMap;
+
+use mlem_core::config::theme::{self, ThemeFile};
+use mlem_core::config::{Loose, Problem, Severity};
 use mlem_core::env_file;
+use mlem_core::renderer::OsRelease;
+use mlem_theme::{Source, Theme};
 use xkbcommon::xkb::{self, compose};
 
 /// Where X11's Compose tables are, on every distribution.
@@ -105,9 +111,14 @@ pub fn make(root: &Path, catnip: &Catnip) -> Made {
         Vec::new()
     };
 
+    let theme_files = theme_files(root, &config.splash.theme, &config.theme_options, &mut notes);
+
     let mut entries: Vec<(&str, &[u8])> = vec![(names::SETTINGS, settings.as_bytes())];
     for (name, picture) in &pictures {
         entries.push((name, picture));
+    }
+    for (name, bytes) in &theme_files {
+        entries.push((name, bytes));
     }
     if let Some(keymap) = &keymap {
         entries.push((names::KEYMAP, keymap.as_bytes()));
@@ -125,6 +136,89 @@ pub fn make(root: &Path, catnip: &Catnip) -> Made {
         notes.push(format!("Compose: {locale}, {} KiB", table.len() / 1024));
     }
     Made { bytes: bundle::write(&entries), notes }
+}
+
+/// The files of the theme the settings name, each as
+/// `themes/NAME/PATH`. None for the default theme, which is part of the
+/// renderer, nor for the plain look. A theme that cannot be found, or is
+/// too large, is left out, and `mlemd` shows the default one.
+fn theme_files(
+    root: &Path,
+    name: &str,
+    options: &BTreeMap<String, Loose>,
+    notes: &mut Vec<String>,
+) -> Vec<(String, Vec<u8>)> {
+    if name == theme::DEFAULT || name == theme::PLAIN {
+        notes.push(format!("theme: {name}"));
+        return Vec::new();
+    }
+    let found = theme::THEMES
+        .iter()
+        .map(|folder| root.join(folder.trim_start_matches('/')).join(name))
+        .find(|folder| folder.is_dir());
+    let Some(folder) = found else {
+        notes.push(format!("there is no theme {name:?} in {}: the default theme is shown", theme::THEMES.join(" or ")));
+        return Vec::new();
+    };
+    let (file, _) = ThemeFile::load(&folder);
+    if !folder.join(&file.entry).is_file() {
+        notes.push(format!("theme {name}: there is no {}: the default theme is shown", file.entry));
+        return Vec::new();
+    }
+    // Compiled as the renderer will: one that does not compile stays out.
+    // Which options fit is only known when it is shown, by the renderer.
+    match Theme::load(Source::at(&folder).named(name), options, OsRelease::default()) {
+        Ok(theme) => notes.extend(theme.problems().iter().map(Problem::in_full)),
+        Err(problems) => {
+            notes.extend(problems.iter().map(Problem::in_full));
+            notes.push(format!("theme {name} does not compile: the default theme is shown"));
+            return Vec::new();
+        }
+    }
+    let mut files = Vec::new();
+    let mut total = 0;
+    if let Err(e) = gather(&folder, Path::new(""), &mut files, &mut total) {
+        notes.push(format!("theme {name}: {e}: the default theme is shown"));
+        return Vec::new();
+    }
+    if total > theme::MOST_BYTES {
+        notes.push(format!(
+            "theme {name} has {} MB of files, more than {} MB: the default theme is shown",
+            total >> 20,
+            theme::MOST_BYTES >> 20
+        ));
+        return Vec::new();
+    }
+    notes.push(format!("theme: {name}, {} files, {} KiB", files.len(), total / 1024));
+    files.into_iter().map(|(path, bytes)| (format!("{}{name}/{path}", names::THEMES), bytes)).collect()
+}
+
+/// Every file under `folder`/`path`, but hidden ones and the gallery's
+/// `preview.png`, which Mlem does not read. Links are not followed.
+fn gather(folder: &Path, path: &Path, files: &mut Vec<(String, Vec<u8>)>, total: &mut u64) -> std::io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(folder.join(path))?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with('.') || (path.as_os_str().is_empty() && name == "preview.png") {
+            continue;
+        }
+        let inner = path.join(name);
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            gather(folder, &inner, files, total)?;
+        } else if kind.is_file() {
+            *total += entry.metadata()?.len();
+            if *total > theme::MOST_BYTES {
+                // Said by the caller: nothing more needs reading.
+                return Ok(());
+            }
+            let Some(text) = inner.to_str() else { continue };
+            files.push((text.to_owned(), fs::read(folder.join(&inner))?));
+        }
+    }
+    Ok(())
 }
 
 /// `XKBLAYOUT` and the others; without them, what systemd's table makes of
@@ -291,6 +385,32 @@ mod tests {
         assert_eq!((names.layout.as_str(), names.variant.as_str(), names.model.as_str()), ("fr", "latin9", "pc105"));
         assert_eq!(names_from("KEYMAP=dvorak-xx\n", MAP, &mut notes).layout, "us");
         assert_eq!(names_from("", MAP, &mut notes).layout, "us");
+    }
+
+    #[test]
+    fn a_theme_goes_in_with_its_files() {
+        let root = std::env::temp_dir().join(format!("mlem-theme-{}", std::process::id()));
+        let folder = root.join("usr/share/mlem/themes/rise");
+        fs::create_dir_all(folder.join("pulse")).unwrap();
+        fs::write(folder.join("theme.toml"), "[theme]\nentry = \"rise.slint\"\n").unwrap();
+        fs::write(folder.join("pulse/00.png"), [1, 2, 3]).unwrap();
+        fs::write(folder.join("preview.png"), [0]).unwrap();
+        fs::write(folder.join(".hidden"), [0]).unwrap();
+        let mut notes = Vec::new();
+        fs::write(folder.join("rise.slint"), "export component Splash inherits Window {}").unwrap();
+        let options = BTreeMap::new();
+        let files = theme_files(&root, "rise", &options, &mut notes);
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["themes/rise/pulse/00.png", "themes/rise/rise.slint", "themes/rise/theme.toml"]);
+        assert!(theme_files(&root, "default", &options, &mut notes).is_empty(), "the default theme is in the renderer");
+        assert!(theme_files(&root, "gone", &options, &mut notes).is_empty());
+        assert!(notes.iter().any(|note| note.contains("there is no theme \"gone\"")), "{notes:?}");
+        fs::write(folder.join("rise.slint"), "export component Splash inherits Window { x }").unwrap();
+        assert!(theme_files(&root, "rise", &options, &mut notes).is_empty(), "it does not compile");
+        assert!(notes.iter().any(|note| note.contains("rise.slint:1:")), "{notes:?}");
+        fs::remove_file(folder.join("rise.slint")).unwrap();
+        assert!(theme_files(&root, "rise", &options, &mut notes).is_empty(), "no entry, no theme");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 # Included whenever Mlem is installed, as dracut does with Plymouth.
 check() {
-    require_binaries /usr/bin/mlem /usr/lib/mlem/mlemd || return 1
+    require_binaries /usr/bin/mlem /usr/lib/mlem/mlemd /usr/lib/mlem/mlem-renderer || return 1
     return 0
 }
 
@@ -18,6 +18,8 @@ install() {
     local bundle
 
     inst_binary /usr/lib/mlem/mlemd
+    # Static, with no libraries: it runs on after the switch to the real root.
+    inst_simple /usr/lib/mlem/mlem-renderer
     # mlemd is Plymouth's command when it is called by that name:
     # emergency.service runs `plymouth --wait quit` here.
     ln_r /usr/lib/mlem/mlemd /usr/bin/plymouth

@@ -72,6 +72,7 @@ export struct Prompt {
     length: int,          // characters typed; never what they are
     shown: string,        // what was typed, only for a question that may be shown
     failed: int,          // wrong answers so far
+    checking: bool,       // the answer is being tried
     caps-lock: bool,
     layout: string,       // "fr", when there is more than one layout
     expires: duration,    // until the question expires; 0 for never
@@ -80,8 +81,9 @@ export struct Prompt {
 
 export struct Bridge {
     color: color,
-    image: image,         // the bridge frame's picture, or none
-    rect: Rect,           // where it is, in this output's logical pixels
+    image: image,         // the bridge frame's picture
+    has-image: bool,      // false: there is none
+    rect: Area,           // where it is, in this output's logical pixels
 }
 
 export global Mlem {
@@ -94,12 +96,15 @@ export global Mlem {
     in property <Bridge> bridge;
     in property <Monitor> monitor;         // size, scale, rotation, primary
     in property <bool> details;            // Esc shows the log
+    in property <[string]> log;            // what the details view shows, newest last
     in property <OsRelease> os;            // NAME, PRETTY_NAME, ANSI_COLOR, VERSION_ID
     in property <bool> snapshot;           // Catnip booted a read-only snapshot
     in property <bool> leaving;            // a display manager is about to take over
     in property <float> update-progress;   // offline updates, 0 to 1
 }
 ```
+
+`Area` is a rectangle in logical pixels. `Frames` is a sequence from `[sequences]`: its pictures, `fps` and `looping`. A theme's options are the `in` properties of its exported component, set from `[defaults]` and `[theme_options]`.
 
 A theme has no callbacks into Mlem, and receives no keys. Everything that typing changes reaches it as a change of `prompt`: a theme that wants to bounce at each key bounces when `length` changes.
 
@@ -127,6 +132,16 @@ One theme draws every phase, and can draw each differently: a spinner at boot, a
 | `Messages` | What units have asked to show |
 | `Details` | The log, as Esc shows it |
 | `CapsLockHint`, `LayoutBadge` | The two warnings that save most passphrases |
+
+The parts take their colours and sizes from the global `Style`: `accent`, `ink`, `dim`, `alarm`, `warning`, `field`, `radius`, `title-size` and `body-size`. A theme sets them once, in its `init`. Parts with a colour of their own call it `ink`, since `color` and `background` are names that Slint's own elements already use.
+
+`themes/` has three, which `mlem bundle` packs like any other:
+
+| Theme | What it shows | Entry |
+| --- | --- | --- |
+| `default` | A spinner or a ring of progress in the middle, the prompt card below; built into the renderer as well | The fade |
+| `minimal` | A colour, a line of progress along the bottom, a field in the middle | The fade |
+| `rise` | The bridge frame's picture rises, and a pulse appears below it | Its own, from the bridge frame |
 
 ## The entry and the farewell
 
@@ -167,8 +182,20 @@ Mlem and Mrrp use the same Slint version, pinned in both. Raising it is one chan
 - `mlem-preview THEME` shows a theme in a window, at the sizes of the monitors given, and follows every change saved. A timeline plays a simulated boot: progress, status lines, a passphrase prompt that takes keys, a wrong passphrase, two disks, a message, the details view, the farewell, a shutdown and an update.
 - `--bridge` chooses what the bridge frame is: the firmware's logo, a Catnip theme's handoff picture, or a colour.
 - `--screenshot` writes pictures of chosen moments, for golden images and for a theme's `preview.png`.
+
+What M4 built. `mlem-preview THEME`, where THEME is an installed theme's name or a theme's folder, draws with the renderer's own code and with only the fonts the renderer would have. It loads the theme again when a file of its folder is saved, and plays the entry again over the bridge frame:
+
+- One monitor: `--size` (1920x1080), `--scale` (Catnip's rule from the height), F2 and F3 to change them.
+- `--bridge firmware` reads the logo from `/sys/firmware/acpi/bgrt`, which only root may; `--bridge FILE` puts a picture in the middle on black; `--bridge "#1e1e2e"` is a colour. Black is the default.
+- `--moment` and F6: the boot, a prompt, a wrong passphrase, the check, two messages, an update, a shutdown, a reboot. In a prompt, keys type; Enter tries the passphrase, and "wrong" is refused; the next disk asks four seconds after one opens. F9 is Caps Lock, F10 a second layout, F7 the entry again.
+- `--option NAME=VALUE`, as `[theme_options]` in `mlem.toml`.
+- `--screenshot FILE --at MS` writes the screen MS after the entry began, with the clock stepped as frames would step it, so the picture is the same on every computer. It ends with 1 if the theme has an error. `cargo xtask golden` uses it.
+
+Not built yet: several monitors, progress and status lines, the details view, the farewell, and `mlem try`.
 - `sudo mlem try THEME` runs the real `mlemd` on a free VT with a simulated boot, for what only a real screen shows. It ends with the simulated boot, or at once with Ctrl+Alt+Backspace, and switches back to the VT it came from.
 
 ## Failure and fallback
 
 A theme that does not compile is replaced by the default theme, at boot and already by `mlem bundle`, which then says why. A theme that crashes or hangs while it runs is started once more, and then the plain look takes over. None of this costs a typed character.
+
+A theme started once more skips its entry, but its own animations play again from their start: a theme that moves its logo moves it again *(VM)*. The `broken-theme`, `kill-renderer` and `hang-renderer` scenarios check these paths.

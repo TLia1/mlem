@@ -1,0 +1,81 @@
+// Mlem's default theme. The bridge frame stays as it is: its colour, and
+// its picture where it already was. Under the picture turns a spinner, and
+// a prompt comes below it, or in the middle if there is no room there.
+
+import { Mlem, PromptKind, Phase } from "@mlem";
+import { BridgeLogo, Messages, PromptCard, ProgressBar, Spinner, Style } from "@mlem-widgets";
+
+export component Splash inherits Window {
+    // Behind everything: the bridge frame's colour, unless this says otherwise.
+    in property <color> backdrop: Mlem.bridge.color;
+    in property <color> accent: #89b4fa;
+    in property <bool> show-spinner: true;
+    in property <length> spinner-size: 32px;
+
+    background: root.backdrop;
+
+    property <length> gap: 48px;
+    property <bool> asking: Mlem.prompt.kind != PromptKind.none;
+    property <bool> has-logo: Mlem.bridge.has-image;
+    property <length> logo-bottom: root.has-logo ? Mlem.bridge.rect.y + Mlem.bridge.rect.height : root.height * 0.45;
+    property <length> card-height: card.preferred-height;
+    property <length> below-logo: root.logo-bottom + root.gap;
+    property <length> middle: (root.height - root.card-height) / 2;
+    // Below the picture if it fits there, as in the plain look.
+    property <bool> card-below: root.has-logo && root.below-logo + root.card-height <= root.height - 2 * root.gap;
+    property <bool> phase-says: Mlem.phase != Phase.boot;
+
+    init => {
+        Style.accent = root.accent;
+    }
+
+    BridgeLogo {
+        opacity: root.asking && !root.card-below && root.middle < root.logo-bottom ? 0 : 1;
+        animate opacity { duration: 150ms; }
+    }
+
+    Spinner {
+        x: (parent.width - self.width) / 2;
+        y: root.logo-bottom + root.gap;
+        size: root.spinner-size;
+        ink: root.accent;
+        running: self.opacity > 0;
+        opacity: root.show-spinner && !root.asking && Mlem.phase != Phase.update ? 1 : 0;
+        animate opacity { duration: 150ms; }
+    }
+
+    if root.phase-says: Text {
+        x: (parent.width - self.width) / 2;
+        y: root.logo-bottom + root.gap + root.spinner-size + 24px;
+        text: Mlem.phase == Phase.shutdown ? @tr("Powering off")
+            : Mlem.phase == Phase.reboot ? @tr("Restarting")
+            : Mlem.phase == Phase.update ? @tr("Installing updates, {}%", round(Mlem.update-progress * 100))
+            : @tr("Updating the firmware");
+        color: Style.dim;
+        font-size: Style.body-size;
+    }
+
+    if Mlem.phase == Phase.update: ProgressBar {
+        x: (parent.width - self.width) / 2;
+        y: root.logo-bottom + root.gap;
+        width: 240px;
+        height: 4px;
+        value: Mlem.update-progress;
+        known: true;
+    }
+
+    card := PromptCard {
+        x: (parent.width - self.width) / 2;
+        y: root.card-below ? root.below-logo : root.middle;
+        width: min(parent.width - 2 * root.gap, 520px);
+        field-width: min(self.width, 360px);
+        opacity: root.asking ? 1 : 0;
+        animate opacity { duration: 150ms; }
+    }
+
+    Messages {
+        x: root.gap;
+        y: root.height - self.height - root.gap;
+        width: root.width - 2 * root.gap;
+    }
+}

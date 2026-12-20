@@ -2,6 +2,9 @@
 //! keyboard and the passphrase, and answers on Plymouth's socket. It draws
 //! the plain look over the bridge frame (docs/design/handoff.md).
 //!
+//! From M4 on, a theme draws, in the renderer ([`renderer`]), and the plain
+//! look stands in for it when it cannot (docs/design/rendering.md).
+//!
 //! `mlemd` runs the loop of docs/design/input.md, "Input and the event
 //! loop": it turns what happens into the state machine's events, and does
 //! what its actions say, in [`Daemon::act`] and nowhere else.
@@ -23,8 +26,9 @@ mod outputs;
 mod plain;
 mod plymouth;
 mod record;
+mod renderer;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::c_int;
 use std::io;
 use std::process::ExitCode;
@@ -52,6 +56,7 @@ use crate::keys::{Keymap, Keys, Press};
 use crate::log::{debug, error, info, warning};
 use crate::outputs::{Added, Outputs};
 use crate::plain::Plain;
+use crate::renderer::{Heard, NewOutput, Renderer};
 
 /// Where `mlem bundle` puts it in the initramfs (docs/development/packaging.md).
 const BUNDLE: &str = "/usr/lib/mlem/bundle";
@@ -154,6 +159,10 @@ struct Daemon {
     handoff: Handoff,
     /// What each output shows, for the handoff record.
     views: Vec<(OutputId, View)>,
+    /// The theme, if there is one.
+    renderer: Option<Renderer>,
+    /// The outputs that show the renderer's frames.
+    themed: BTreeSet<OutputId>,
     /// `[handoff] record`.
     record: bool,
     /// A record is in `/run/mlem`.
@@ -204,7 +213,7 @@ impl Daemon {
         if let Err(e) = memory::lock(secret.memory()) {
             warning!("cannot lock the passphrase's buffer in memory: {e}");
         }
-        let (keymap, config, pictures) = read_bundle();
+        let (keymap, config, pictures, bundle_file) = read_bundle();
         let keys = Keys::new(keymap);
         let handoff = Handoff::read(&sys, pictures, &config);
         let mut outputs = Outputs::default();
@@ -228,6 +237,7 @@ impl Daemon {
                 None
             }
         };
+        let renderer = Renderer::new(&config, &command_line, bundle_file, &dev);
         let poller = Poller::new()?;
         poller.add(&signals, SIGNALS)?;
         poller.add(&uevents, UEVENTS)?;
@@ -256,9 +266,11 @@ impl Daemon {
             plain: Plain::with(&config),
             handoff,
             views: Vec::new(),
+            splash: if renderer.is_some() { Splash::with_theme() } else { Splash::new() },
+            renderer,
+            themed: BTreeSet::new(),
             record: config.handoff.record,
             recorded: false,
-            splash: Splash::new(),
             secret,
             typing: None,
             queue: VecDeque::new(),
@@ -293,6 +305,7 @@ impl Daemon {
                 self.outputs.next_deadline(),
                 self.watchdog.map(|(next, _)| next),
                 self.unready.iter().map(|(_, next, _)| *next).min(),
+                self.renderer.as_ref().and_then(Renderer::next_deadline),
             ]
             .into_iter()
             .flatten()
@@ -310,6 +323,10 @@ impl Daemon {
             }
             for id in self.outputs.overdue(now) {
                 self.feed(Event::Flipped(id));
+            }
+            if let Some(renderer) = &mut self.renderer {
+                let heard = renderer.check(now, &self.poller);
+                self.heard(heard);
             }
             let due: Vec<String> =
                 self.unready.iter().filter(|(_, next, _)| *next <= now).map(|(name, _, _)| name.clone()).collect();
@@ -358,6 +375,12 @@ impl Daemon {
                 }
             }
             PLYMOUTH => self.plymouth.accept(&self.poller, &mut self.next_token),
+            renderer::SOCKET | renderer::PROCESS => {
+                let Some(renderer) = &mut self.renderer else { return Ok(()) };
+                let heard =
+                    if token == renderer::SOCKET { renderer.read(&self.poller) } else { renderer.ended(&self.poller) };
+                self.heard(heard);
+            }
             token if self.plymouth.owns(token) => {
                 for event in self.plymouth.read(&self.poller, token) {
                     self.feed(event);
@@ -378,6 +401,50 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// What the renderer said, for the state machine.
+    fn heard(&mut self, heard: Vec<Heard>) {
+        for heard in heard {
+            let event = match heard {
+                Heard::Ready => Event::RendererReady,
+                Heard::Drew { output, entering } => Event::RendererDrew { output, entering },
+                Heard::Gone => {
+                    self.themed.clear();
+                    Event::RendererGone
+                }
+            };
+            self.feed(event);
+        }
+    }
+
+    /// The outputs as the renderer gets them, with the bridge frame on each.
+    fn renderer_outputs(&self) -> Vec<NewOutput> {
+        let bridge = self.handoff.bridge();
+        self.outputs
+            .all()
+            .into_iter()
+            .map(|(id, size, simple)| {
+                let picture = self.handoff.on(size).1.map(|(picture, (x, y))| mlem_core::renderer::Rect {
+                    x,
+                    y,
+                    width: picture.width,
+                    height: picture.height,
+                });
+                let colour = bridge.colour;
+                let bridge = mlem_core::renderer::BridgeView { colour: [colour.0, colour.1, colour.2], picture };
+                NewOutput { id, size, simple, bridge }
+            })
+            .collect()
+    }
+
+    /// Tells the renderer that outputs came or went.
+    fn outputs_changed(&mut self) {
+        let outputs = self.renderer_outputs();
+        let Some(renderer) = &mut self.renderer else { return };
+        let (plain, handoff) = (&self.plain, &self.handoff);
+        renderer
+            .outputs(outputs, &|output, canvas| plain.paint(canvas, &View::default(), None, handoff.on(output.size)));
     }
 
     /// Every card and keyboard under `/dev` that is not known yet.
@@ -455,19 +522,28 @@ impl Daemon {
             (Change::Removed, Device::Card(name)) => {
                 self.unready.retain(|(unready, _, _)| *unready != name);
                 if let Some((_, removed)) = self.outputs.remove_card(&name) {
-                    for id in removed {
-                        self.views.retain(|(view, _)| *view != id);
-                        self.feed(Event::OutputRemoved(id));
+                    for id in &removed {
+                        self.views.retain(|(view, _)| view != id);
+                        self.themed.remove(id);
+                        self.feed(Event::OutputRemoved(*id));
+                    }
+                    if !removed.is_empty() {
+                        self.outputs_changed();
                     }
                 }
             }
             (Change::Changed, Device::Card(name)) => {
                 let (added, removed) = self.outputs.rescan(&name);
-                for id in removed {
-                    self.views.retain(|(view, _)| *view != id);
-                    self.feed(Event::OutputRemoved(id));
+                for id in &removed {
+                    self.views.retain(|(view, _)| view != id);
+                    self.themed.remove(id);
+                    self.feed(Event::OutputRemoved(*id));
                 }
+                let only_removed = added.is_empty() && !removed.is_empty();
                 self.added(added);
+                if only_removed {
+                    self.outputs_changed();
+                }
             }
             (Change::Added, Device::Input(name)) => {
                 let token = self.next_token;
@@ -501,11 +577,15 @@ impl Daemon {
             let lit = added.iter().find(|output| !output.dark).map(|output| output.size);
             self.handoff.decide(lit);
         }
+        let any = !added.is_empty();
         for output in added {
             self.feed(Event::OutputAdded(output.id));
             if output.dark {
                 self.feed(Event::OutputDark(output.id));
             }
+        }
+        if any {
+            self.outputs_changed();
         }
     }
 
@@ -597,11 +677,18 @@ impl Daemon {
         self.draining = true;
         while let Some(event) = self.queue.pop_front() {
             let now = Time(clock::monotonic());
-            if !matches!(event, Event::Edit(_) | Event::Flipped(_)) {
+            if !matches!(event, Event::Edit(_) | Event::Flipped(_) | Event::RendererDrew { .. }) {
                 debug!("event {}", described(&event));
             }
             for action in self.splash.on(event, now) {
-                if !matches!(action, Action::Secret(_) | Action::Draw { .. }) {
+                if !matches!(
+                    action,
+                    Action::Secret(_)
+                        | Action::Draw { .. }
+                        | Action::Tell(_)
+                        | Action::Show { .. }
+                        | Action::Shown { .. }
+                ) {
                     debug!("action {action:?}");
                 }
                 self.act(action);
@@ -626,6 +713,10 @@ impl Daemon {
             Action::Hold => self.hold(),
             Action::LetGo { console } => self.let_go(console),
             Action::Draw { output, view } => {
+                // Once for each change: the frames are not logged.
+                if self.themed.remove(&output) {
+                    info!("output {}: the plain look stands in for the theme", output.0);
+                }
                 let Some(size) = self.outputs.size(output) else {
                     self.queue.push_back(Event::OutputRemoved(output));
                     return;
@@ -708,6 +799,56 @@ impl Daemon {
                     warning!("Ctrl+Alt+Delete: {e}");
                 }
             }
+            Action::StartRenderer { entry } => {
+                let outputs = self.renderer_outputs();
+                let Some(renderer) = &mut self.renderer else { return };
+                let (plain, handoff) = (&self.plain, &self.handoff);
+                let paint = |output: &NewOutput, canvas: kms::Canvas<'_>| {
+                    plain.paint(canvas, &View::default(), None, handoff.on(output.size))
+                };
+                if let Err(e) = renderer.start(entry, outputs, &paint, &self.poller, clock::monotonic()) {
+                    warning!("the renderer cannot be started: {e}");
+                    self.queue.push_back(Event::RendererGone);
+                }
+            }
+            Action::StopRenderer => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.stop(&self.poller);
+                }
+                self.themed.clear();
+            }
+            Action::Tell(view) => {
+                if let Some(renderer) = &self.renderer {
+                    renderer.tell(mlem_core::renderer::view(&view, self.secret.as_str()));
+                }
+            }
+            Action::Show { output, whole } => {
+                let Some(renderer) = self.renderer.as_mut().filter(|renderer| renderer.has(output)) else {
+                    self.queue.push_back(Event::Flipped(output));
+                    return;
+                };
+                let drawn = self.outputs.draw(output, clock::monotonic(), |canvas| {
+                    renderer.copy(output, whole, canvas);
+                });
+                match drawn {
+                    Ok(true) => self.queue.push_back(Event::Flipped(output)),
+                    Ok(false) => {}
+                    Err(()) => {
+                        self.views.retain(|(id, _)| *id != output);
+                        self.themed.remove(&output);
+                        self.queue.push_back(Event::OutputRemoved(output));
+                        return;
+                    }
+                }
+                if self.themed.insert(output) {
+                    info!("output {}: the theme", output.0);
+                }
+            }
+            Action::Shown { output } => {
+                if let Some(renderer) = &self.renderer {
+                    renderer.shown(output);
+                }
+            }
             Action::Exit => {
                 self.forget_record();
                 let _ = self.notifier.stopping();
@@ -781,8 +922,15 @@ impl Daemon {
             let (width, height) = size;
             let pitch = width as usize * 4;
             let mut pixels = vec![0; pitch * height as usize];
-            let canvas = kms::Canvas { pixels: &mut pixels, width, height, pitch };
-            self.plain.paint(canvas, &view.unwrap_or_default(), None, self.handoff.on(size));
+            let themed = self.themed.contains(&id).then(|| self.renderer.as_ref()?.frame(id)).flatten();
+            match themed {
+                // The renderer's memory has rows of the same size.
+                Some(frame) if frame.len() == pixels.len() => pixels.copy_from_slice(frame),
+                _ => {
+                    let canvas = kms::Canvas { pixels: &mut pixels, width, height, pitch };
+                    self.plain.paint(canvas, &view.unwrap_or_default(), None, self.handoff.on(size));
+                }
+            }
             let output = RecordedOutput { connector, mode: size, frame: None, bridge: self.handoff.bridge() };
             outputs.push((output, id.0, pixels));
         }
@@ -858,20 +1006,21 @@ type Pictures = Vec<([u8; 32], Vec<u8>)>;
 /// The keymap, the Compose table, the settings and the pictures from the
 /// bundle. Without a bundle, or with a broken one, the keyboard is a US
 /// one, and every setting has its default.
-fn read_bundle() -> (Keymap, Config, Pictures) {
-    let bytes =
-        match std::fs::File::open(BUNDLE).and_then(|file| mlem_sys::dir::read_at_most(&file, BUNDLE_LIMIT as usize)) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                warning!("no bundle at {BUNDLE}: {e}");
-                return (Keymap::default(), Config::default(), Vec::new());
-            }
-        };
+fn read_bundle() -> (Keymap, Config, Pictures, Option<std::fs::File>) {
+    let read = std::fs::File::open(BUNDLE)
+        .and_then(|file| mlem_sys::dir::read_at_most(&file, BUNDLE_LIMIT as usize).map(|bytes| (file, bytes)));
+    let (file, bytes) = match read {
+        Ok(read) => read,
+        Err(e) => {
+            warning!("no bundle at {BUNDLE}: {e}");
+            return (Keymap::default(), Config::default(), Vec::new(), None);
+        }
+    };
     let index = match Index::parse(&bytes, bytes.len() as u64) {
         Ok(index) => index,
         Err(problem) => {
             warning!("the bundle at {BUNDLE} is not used: {problem}");
-            return (Keymap::default(), Config::default(), Vec::new());
+            return (Keymap::default(), Config::default(), Vec::new(), None);
         }
     };
     let entry =
@@ -899,5 +1048,6 @@ fn read_bundle() -> (Keymap, Config, Pictures) {
             Some((sha, bytes[entry.offset as usize..][..entry.length as usize].to_vec()))
         })
         .collect();
-    (keymap, config, pictures)
+    // Kept open for the renderer, which unpacks its theme from it.
+    (keymap, config, pictures, Some(file))
 }

@@ -8,6 +8,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Only for its feature: Slint's fonts would otherwise link fontconfig, which
+# a static program cannot. No system fonts are asked for, so it is never
+# loaded either.
+i-slint-common = { workspace = true, features = ["fontconfig-dlopen"] }
+landlock.workspace = true
+libc.workspace = true
+mlem-core.workspace = true
+mlem-sys.workspace = true
+mlem-theme.workspace = true
+slint.workspace = true
 
 [lints]
 workspace = true

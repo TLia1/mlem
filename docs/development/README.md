@@ -8,7 +8,7 @@
 - [Repository layout](#repository-layout)
 - [Build rules](#build-rules)
 
-**M0 and M1 exist so far:** `mlem-sys`, the state machine and the ask files in `mlem-core`, `mlemd` with the plain look, `mlem bundle` for the keymap, `mlem.service`, and `cargo xtask vm`, `test`, `probe`, `lint` and `deps`, with the test VM's own programs. The other crates are stubs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
+**M0 to M4 exist so far:** `mlem-sys`, the state machine, the ask files and the bridge frame in `mlem-core`, `mlemd` with the plain look and Plymouth's protocol, the renderer with its sandbox, `mlem-theme`, three themes, `mlem-preview`, `mlem bundle` with the keymap, the pictures and the theme, the units, and `cargo xtask vm`, `test`, `record`, `probe`, `golden`, `size`, `lint` and `deps`, with the test VM's own programs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
 
 [Testing](testing.md) has what is to be tested and how, [Architecture](../design/architecture.md) is the place to start with the code, and the [roadmap](roadmap.md) says what comes in which order.
 
@@ -64,10 +64,16 @@ The answers to [the design's questions](../design/README.md#what-has-to-be-tried
 cargo xtask probe
 ```
 
-A theme in a window of this desktop, with a simulated boot, without the VM:
+A theme in a window of this desktop, with a simulated boot, without the VM. It loads the theme again when a file of it is saved, and prints the keys it takes:
 
 ```bash
 cargo run --release -p mlem-preview -- themes/default
+```
+
+A picture of one moment, as `cargo xtask golden` takes them:
+
+```bash
+cargo run --release -p mlem-preview -- themes/rise --moment prompt --bridge "#1e1e2e" --screenshot rise.png
 ```
 
 The real `mlemd` with a simulated boot, on a free VT of this computer:
@@ -107,12 +113,13 @@ Comments in the code name the document that explains more, and its section: `(do
 | `cargo xtask vm [--shell] [--window] [--film] [--fresh] [--no-catnip] [--gpu DEVICE] [--append ARGUMENTS]` | M0 | Boots the VM with the freshly built Mlem in its initramfs |
 | `cargo xtask vm [--no-mrrp] [--theme NAME]` | M3, M4 | The same, without Mrrp, or with another theme |
 | `cargo xtask test [SCENARIO…] [--gpu DEVICE]` | M1 | Runs the scenarios in that VM, one boot each, filmed |
+| `cargo xtask test [--theme NAME…]` | M4 | The same with another theme, or with each of several |
 | `cargo xtask record` | M2 | Boots the VM with this computer's Plymouth, and writes down what systemd, the `plymouth` command and Plymouth send each other: `tests/recordings/plymouth` |
 | `cargo xtask lint` | M0 | Checks the formatting, runs Clippy with warnings denied, then `deps` and the absolute paths in `mlemd` |
 | `cargo xtask deps` | M0 | Checks `mlemd`'s dependencies against the allow-list |
 | `cargo xtask probe [QUESTION…] [--gpu DEVICE…]` | M0 | Runs the prototypes that answer [the questions](../design/README.md#what-has-to-be-tried-first) in the VM, each on the graphics cards it is about. On this computer's spare VT, with `--here`, it is not written yet |
-| `cargo xtask golden [--update]` | M3 | Renders the bridge frames and the bundled themes, and compares them with stored images; and Catnip's handoff frames with Mlem's |
-| `cargo xtask size` | M4 | Builds an initramfs with Mlem and one with Plymouth from this computer, and compares their sizes |
+| `cargo xtask golden [--update]` | M3, M4 | Renders the bridge frames and the bundled themes, and compares them with stored images; and Catnip's handoff frames with Mlem's |
+| `cargo xtask size` | M4 | Builds this computer's initramfs without a splash, with Plymouth and with Mlem, as a normal user, and says what each hook adds |
 | `cargo xtask dist [--for DISTRIBUTION]` | M7 | Lays out what the package installs in `target/dist` |
 
 - `--gpu` chooses the VM's graphics card: `virtio-vga` (the default), `bochs`, `qxl`, `virtio-vga-gl`, or `none`. Each takes over from `simpledrm` differently, which is what the handoff scenarios want to see. The camera cannot see `virtio-vga-gl`, and `none` has nothing to see: the `no-gpu` scenario uses it.
