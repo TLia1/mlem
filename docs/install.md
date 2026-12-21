@@ -103,7 +103,7 @@ If an image was made while something was wrong, `mlem doctor` says which one is 
 
 **Nobody has done this yet.** The dracut module, `packaging/dracut/90mlem`, adds what the mkinitcpio hook adds, but it has never been run.
 
-`cargo xtask dist` lays out what the Arch package installs, in `target/dist/mlem` and `target/dist/mlem-preview`, with the renderer linked statically. From there, the files can be copied to the system, or into another package. `mlem doctor` knows dracut, and `mlem apply` runs `dracut --regenerate-all --force` where there is no mkinitcpio.
+`cargo xtask dist` lays out what the Arch package installs, in `target/dist/mlem` and `target/dist/mlem-preview`, with the renderer linked statically. From there, the files can be copied to the system, or into another package. Each [release](https://github.com/tlia1/mlem/releases) has the same files, built, as `mlem-VERSION-x86_64.tar.gz` and `mlem-preview-VERSION-x86_64.tar.gz`, from `/`. They have Plymouth's command and units, so they take the place of Plymouth's package, as on Arch. `mlem doctor` knows dracut, and `mlem apply` runs `dracut --regenerate-all --force` where there is no mkinitcpio.
 
 ## Going back to Plymouth
 

@@ -173,7 +173,7 @@ mlem/
 │       ├── recorder/       # stands between Plymouth and its clients, for cargo xtask record
 │       ├── first-frame/    # a throwaway renderer, for the question about its first frame
 │       └── scenarios/      # what cargo xtask test runs
-├── .github/workflows/      # CI
+├── .github/workflows/      # CI, and the release from a tag
 └── docs/                   # what you are reading; docs/README.md has the index
 ```
 

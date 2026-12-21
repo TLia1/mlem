@@ -23,13 +23,21 @@ On Arch, `mlem-git` depends on `systemd`, `libxkbcommon` and `xkeyboard-config` 
 
 | Decision | Why | Rejected |
 | --- | --- | --- |
-| `mlem-git`, built from a Git repository, as `mrrp-git` is | There are no releases yet. `MLEM_SOURCE` names another repository, such as this checkout | A package from a tarball |
+| `mlem-git`, built from a Git repository, as `mrrp-git` is | It builds what is on `main`. `MLEM_SOURCE` names another repository, such as this checkout. A package of the [releases](#releases) can come beside it | Only a package from a release's tarball |
 | The units are enabled by links in the package, in `/usr/lib/systemd/system/*.wants` | Plymouth's own package does the same, so nothing has to be enabled after it is installed, and nothing is left enabled after it is removed. `systemctl is-enabled` calls them `static` | `systemctl enable` in `mlem.install`, or presets |
 | `HOOKS` is left to the administrator; `mlem.install` says what to change | `/etc/mkinitcpio.conf` is theirs, and an image without a splash still boots | Editing it from the package |
 | No image is made by the package | mkinitcpio's pacman hook makes every image anew when a file in `/usr/lib/initcpio` changes, which installing Mlem does | `mkinitcpio -P` in `mlem.install`, which would run it twice |
 | The renderer is built by `cargo xtask dist`, not by `cargo build` in the PKGBUILD | It has to be static, and makepkg's `RUSTFLAGS` would undo that, see below | A static renderer from `.cargo/config.toml` |
 
 `cargo xtask dist` builds `mlemd` and `mlem` as usual, then the renderer with `--target` the host's triple and `+crt-static`, and checks that the result has no `PT_INTERP`: a renderer linked to the initramfs's libraries would not start again after the switch to the real root.
+
+## Releases
+
+Pushing a tag such as `v1.0.0` runs [`release.yml`](../../.github/workflows/release.yml): all of CI, then a check that the tag is the workspace's version, then `cargo xtask dist`. The release on GitHub gets `mlem-VERSION-x86_64.tar.gz`, `mlem-preview-VERSION-x86_64.tar.gz` and `SHA256SUMS`. Each tarball holds the files of `target/dist` as they are installed, from `/`, owned by root and dated by the tagged commit. They are built on Ubuntu 24.04, so `mlemd`, `mlem` and `mlem-preview` need its glibc (2.39) or a newer one; the renderer is static and needs none.
+
+The VM's scenarios are not part of it, as they are not part of CI: run `cargo xtask test` before tagging.
+
+After changing the version in `Cargo.toml`, run `cargo update --workspace`, and `cargo update -p mlem-core` in `fuzz/`, so the lock files have it too: CI builds with `--locked`. The `pkgver` in the PKGBUILD follows it, with the number of commits.
 
 ## The unit
 
