@@ -528,7 +528,7 @@ impl Daemon {
                     self.request(event);
                 }
             }
-            PLYMOUTH => self.plymouth.accept(&self.poller, &mut self.next_token),
+            PLYMOUTH => self.plymouth.accept(&self.poller, &mut self.next_token, &self.proc),
             KMSG => self.read_kmsg(),
             renderer::SOCKET | renderer::PROCESS => {
                 let Some(renderer) = &mut self.renderer else { return Ok(()) };
@@ -948,10 +948,13 @@ impl Daemon {
                 self.secret.pop();
             }
             Action::Secret(SecretEdit::Wipe) => self.secret.wipe(),
-            Action::Answer { socket } => match self.agent.answer(&socket, &self.secret) {
-                Ok(()) => info!("answered through {socket}"),
-                Err(e) => warning!("cannot answer through {socket}: {e}"),
-            },
+            Action::Answer { socket } => {
+                let file = self.agent.file_of(&socket).unwrap_or("?").to_owned();
+                match self.agent.answer(&socket, &self.secret) {
+                    Ok(()) => info!("request {file} answered through {socket}"),
+                    Err(e) => warning!("request {file} cannot be answered through {socket}: {e}"),
+                }
+            }
             Action::Reply { connection, reply } => self.plymouth.reply(connection, reply, &self.secret),
             Action::Deactivate { console } => self.deactivate(console),
             Action::Close => {

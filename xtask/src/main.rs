@@ -8,6 +8,8 @@
 //! cargo xtask golden [--update]
 //! cargo xtask lint
 //! cargo xtask deps
+//! cargo xtask size
+//! cargo xtask dist
 //! ```
 
 #![forbid(unsafe_code)]
@@ -15,6 +17,7 @@
 mod chain;
 mod cpio;
 mod deps;
+mod dist;
 mod esp;
 mod golden;
 mod initramfs;
@@ -79,6 +82,10 @@ enum Cli {
     Size,
     /// Check that nothing but a short list of crates ends up in mlemd.
     Deps,
+    /// Build what the packages install, and lay it out in target/dist.
+    ///
+    /// packaging/PKGBUILD makes packages of it.
+    Dist,
 }
 
 #[derive(Debug, Args)]
@@ -187,6 +194,7 @@ fn main() -> ExitCode {
         Cli::Size => size::run(),
         Cli::Lint => lint(),
         Cli::Deps => deps::check(),
+        Cli::Dist => dist::run(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

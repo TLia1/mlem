@@ -3,18 +3,33 @@
 //! Between Catnip's last frame and `mlemd` nobody draws, and the picture
 //! stays only if nobody writes to the screen: that is settled by the
 //! kernel's command line, its configuration and the UKIs on the ESP, not
-//! by Mlem. Then what Catnip and the firmware left this boot, which is
-//! what `mlemd` started from.
+//! by Mlem.
 //!
-//! It fails if something is wrong, not for a note.
+//! Then Mlem's own place (M7): its programs, the initramfs's hooks and
+//! whether the images are newer than the settings, the units of the real
+//! root, the settings and the theme, and the keyboard the passphrase is
+//! typed with at Mlem and at the console. Last, what Catnip and the
+//! firmware left this boot, which is what `mlemd` started from, and how
+//! `mlemd` fared.
+//!
+//! It changes nothing, and needs no rights, but some files only root may
+//! read. It fails if something is wrong, not for a note.
+
+mod keymap;
+pub(crate) mod place;
 
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
+use mlem_core::config::{Severity, theme};
 use mlem_core::handoff::{Bgrt, Variable, variable};
 use mlem_core::picture::Picture;
+use mlem_core::renderer::OsRelease;
+use mlem_theme::{Source, Theme};
+
+use crate::settings;
 
 /// How a finding counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,19 +66,131 @@ pub fn run(esp: Option<&Path>) -> ExitCode {
         }
         println!();
     };
+    let root = Path::new("/");
     let command_line = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     section("The kernel's command line", command_line_findings(&command_line));
     section("The kernel's configuration", config_findings());
     let esps = esp.map_or_else(|| ["/efi", "/boot", "/boot/efi"].map(PathBuf::from).to_vec(), |esp| vec![esp.into()]);
     section("Unified kernel images", uki_findings(&esps));
-    section("This boot", boot_findings());
+    section("Mlem's place", place_findings(root, &esps));
+    section("Settings and theme", settings_findings(root));
+    let vconsole = fs::read_to_string("/etc/vconsole.conf").unwrap_or_default();
+    let table = fs::read_to_string(keymap::KBD_MODEL_MAP).unwrap_or_default();
+    section("The keyboard", keymap::findings(&vconsole, &table));
+    let mut this_boot = boot_findings();
+    this_boot.extend(mlemd_findings());
+    section("This boot", this_boot);
     if problems == 0 {
-        println!("Nothing in the way of the picture.");
+        println!("No problems.");
         ExitCode::SUCCESS
     } else {
-        println!("{problems} {} in the way of the picture.", if problems == 1 { "thing" } else { "things" });
+        println!("{problems} {}.", if problems == 1 { "problem" } else { "problems" });
         ExitCode::FAILURE
     }
+}
+
+/// The programs, the initramfs's generator and its images, the units.
+fn place_findings(root: &Path, esps: &[PathBuf]) -> Vec<Finding> {
+    let mut out = place::programs(root);
+    match place::hooks(root) {
+        Some(hooks) => {
+            let has_mlem = hooks.iter().any(|hook| hook == "mlem");
+            out.extend(place::hook_findings(&hooks));
+            if has_mlem {
+                out.extend(place::image_findings(root, esps));
+            }
+        }
+        None if root.join("usr/bin/dracut").exists() => out.push(finding(
+            Level::Note,
+            "dracut: its module 90mlem is included while Mlem is installed, as Plymouth's was (not tried yet)",
+        )),
+        None => out.push(finding(Level::Note, "neither mkinitcpio's HOOKS nor dracut is to be found: not checked")),
+    }
+    out.extend(place::unit_findings(root));
+    out
+}
+
+/// What `mlem check` says, and whether the theme compiles, as `mlem bundle`
+/// does when the initramfs is made.
+fn settings_findings(root: &Path) -> Vec<Finding> {
+    let (config, problems) = settings::load(root);
+    let mut out: Vec<Finding> = problems
+        .iter()
+        .map(|problem| {
+            let level = if problem.severity == Severity::Error { Level::Problem } else { Level::Note };
+            finding(level, problem.in_full())
+        })
+        .collect();
+    if out.is_empty() {
+        out.push(finding(Level::Ok, "`mlem check` finds nothing wrong"));
+    }
+    let name = config.splash.theme.as_str();
+    if name == theme::PLAIN {
+        out.push(finding(Level::Ok, "the plain look, without a theme"));
+        return out;
+    }
+    let source = match Source::find(name) {
+        Ok(source) => source,
+        Err(e) => {
+            out.push(finding(Level::Problem, format!("{e}: the default theme is shown")));
+            return out;
+        }
+    };
+    let built_in = source.is_built_in();
+    match Theme::load(source, &config.theme_options, OsRelease::default()) {
+        Ok(theme) => {
+            out.extend(theme.problems().iter().map(|problem| finding(Level::Note, problem.in_full())));
+            let built_in = if built_in { ", the one built into the renderer" } else { "" };
+            out.push(finding(Level::Ok, format!("the theme {name} compiles{built_in}")));
+        }
+        Err(problems) => {
+            out.extend(problems.iter().map(|problem| finding(Level::Problem, problem.in_full())));
+            out.push(finding(Level::Problem, format!("the theme {name} does not compile: the default theme is shown")));
+        }
+    }
+    out
+}
+
+/// How `mlemd` fared this boot, from systemd and from its journal.
+fn mlemd_findings() -> Vec<Finding> {
+    let properties = "--property=LoadState,ActiveState,SubState,Result,InactiveExitTimestampMonotonic";
+    let Ok(out) = Command::new("systemctl").args(["show", "mlem.service", properties]).output() else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('=')).unwrap_or("");
+    if value("LoadState") == "not-found" {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    if value("InactiveExitTimestampMonotonic") == "0" {
+        found.push(finding(Level::Note, "mlemd did not run this boot"));
+        return found;
+    }
+    match value("Result") {
+        "success" if value("ActiveState") == "active" => {
+            found.push(finding(Level::Ok, format!("mlemd runs ({})", value("SubState"))));
+        }
+        "success" => found.push(finding(Level::Ok, "mlemd ran this boot, and ended as it should")),
+        result => found.push(finding(
+            Level::Problem,
+            format!("mlemd ended this boot with {result}: `mlem log` says what went before"),
+        )),
+    }
+    if let Ok(entries) = crate::log::journal("0")
+        && !entries.is_empty()
+    {
+        let errors = entries.iter().filter(|entry| entry.priority <= 3).count();
+        let warnings = entries.iter().filter(|entry| entry.priority == 4).count();
+        found.push(match (warnings, errors) {
+            (0, 0) => finding(Level::Ok, "no warning and no error in its journal this boot"),
+            _ => finding(
+                Level::Note,
+                format!("{warnings} warnings and {errors} errors in its journal this boot: `mlem log` shows them"),
+            ),
+        });
+    }
+    found
 }
 
 /// `quiet`, and no `fbcon=nodefer`.

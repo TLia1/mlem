@@ -1,6 +1,15 @@
 # Mlem's documentation
 
-Mlem is designed and not yet built, so this is the documentation for working on it. The users' documents (installing, configuration, themes, troubleshooting, the hardware checklist) are written with M7, when there is something to install.
+## Using Mlem
+
+| To… | Read |
+| --- | --- |
+| Install Mlem, try it on a spare VT first, update it, or go back to Plymouth | [Installing](install.md) |
+| Boot when the splash does not work, or find out what went wrong | [Troubleshooting](troubleshooting.md) |
+| Change how it behaves: the theme, the keyboard, the handoff, shutdown | [Configuration](configuration.md) |
+| Look up a command, or a key at the splash | [Commands and keys](commands.md) |
+| Change how it looks, write a theme, or bring one over from Plymouth | [Themes](themes.md) |
+| Check that Mlem works on a certain computer | [Hardware tests](hardware.md) |
 
 ## Working on Mlem
 

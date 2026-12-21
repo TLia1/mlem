@@ -3,14 +3,17 @@
 //! `mlem bundle`; M2 adds the settings, `mlem check`, `mlem quit`,
 //! `mlem wait` and the `plymouth` name; M3 the bridge frame's pictures in
 //! the bundle and `mlem doctor`; M5 `mlem save`, and the state of earlier
-//! boots in the bundle; M6 `mlem import-plymouth`.
+//! boots in the bundle; M6 `mlem import-plymouth`; M7 `mlem log`, `mlem
+//! apply` and `mlem theme`, and the rest of `mlem doctor`.
 
 #![forbid(unsafe_code)]
 
+mod apply;
 mod bundle;
 mod doctor;
 mod handoff;
 mod import;
+mod log;
 mod plymouth;
 mod save;
 mod settings;
@@ -106,11 +109,48 @@ enum Command {
     },
     /// Check what keeps the boot's picture whole and Mlem's place in it:
     /// the kernel's command line, its configuration, the UKIs on the ESP,
-    /// and what Catnip and the firmware left this boot.
+    /// the initramfs's hooks and images, the units, the settings, the
+    /// theme, the keyboard, and how this boot went. Changes nothing.
     Doctor {
         /// The ESP, if not found among /efi, /boot and /boot/efi.
         #[arg(long)]
         esp: Option<PathBuf>,
+    },
+    /// Check the settings, then make every initramfs anew with the generator
+    /// that is installed: `mkinitcpio -P`, or `dracut --regenerate-all`.
+    /// Mlem reads its settings, theme and keymap only then. Root's to run.
+    Apply,
+    /// The themes that are installed, or another one for the next boots.
+    Theme {
+        #[command(subcommand)]
+        command: ThemeCommand,
+    },
+    /// Show one boot of Mlem from the journal: the bridge frame, the cards,
+    /// the prompts and how long each took, the handoff and who asked for
+    /// it, and every warning and error. Never what was typed.
+    Log {
+        /// The boot, as journalctl counts them: 0 is this one, -1 the one
+        /// before.
+        #[arg(long, default_value = "0", allow_hyphen_values = true)]
+        boot: String,
+        /// Read `journalctl --output=json` from this file instead.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ThemeCommand {
+    /// The installed themes. A star marks the one mlem.toml names.
+    List,
+    /// Name this theme in /etc/mlem/mlem.toml, once it compiles, then make
+    /// the initramfs anew as `mlem apply` does. Root's to run.
+    Apply {
+        /// An installed theme, `default`, or `plain` for none.
+        name: String,
+        /// Change mlem.toml, and leave the initramfs as it is.
+        #[arg(long)]
+        no_initramfs: bool,
     },
 }
 
@@ -129,6 +169,10 @@ fn main() -> ExitCode {
         Command::Quit { retain_splash, after } => plymouth::quit(retain_splash, after),
         Command::Wait => plymouth::wait(),
         Command::Doctor { esp } => doctor::run(esp.as_deref()),
+        Command::Log { boot, file } => log::run(&boot, file.as_deref()),
+        Command::Apply => apply::apply(),
+        Command::Theme { command: ThemeCommand::List } => apply::list(),
+        Command::Theme { command: ThemeCommand::Apply { name, no_initramfs } } => apply::theme(&name, !no_initramfs),
         Command::Save { boot, state } => save::run(&boot, &state),
         Command::ImportPlymouth { theme, to, force } => import::run(&theme, to, force),
         Command::Try { theme } => trying::run(theme.as_deref()),

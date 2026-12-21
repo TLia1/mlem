@@ -8,7 +8,7 @@ A boot splash for Linux, to take Plymouth's place: it draws from the initramfs, 
 - **A broken theme never keeps you from your disk.** It falls back to the default theme, then to a plain look, then to systemd's own console prompt.
 - **A drop-in for Plymouth.** systemd, Mrrp, GDM and SDDM talk to it through Plymouth's socket and command, unchanged.
 
-**Status: M0, the foundations, is done in the VM.** The [design](docs/design/README.md) says what Mlem is to be and why, and has the answers that a first round of prototypes gave in the test VM; the laptop's are still to come. Mlem itself is not written yet. The [roadmap](docs/development/roadmap.md) says what comes in which order.
+**Status: M7, the daily driver, is built, and has been tried in the test VM only.** There is a package for Arch, `mlem doctor` and `mlem log`, and the users' documents. Its two weeks as the laptop's only splash are still to come, so keep [the way back](docs/troubleshooting.md#booting-without-mlem) at hand. The [roadmap](docs/development/roadmap.md) says what comes next.
 
 ## Where it sits
 
@@ -24,6 +24,7 @@ A boot splash for Linux, to take Plymouth's place: it draws from the initramfs, 
 
 | | |
 | --- | --- |
+| **Using it** | [Installing](docs/install.md) · [Troubleshooting](docs/troubleshooting.md) · [Configuration](docs/configuration.md) · [Commands and keys](docs/commands.md) · [Themes](docs/themes.md) · [Hardware tests](docs/hardware.md) |
 | **Working on it** | [Development](docs/development/README.md) · [Testing](docs/development/testing.md) · [Roadmap](docs/development/roadmap.md) · [Milestones](docs/development/milestones.md) · [Packaging](docs/development/packaging.md) |
 | **How it works** | [Design](docs/design/README.md) · [The handoff](docs/design/handoff.md) · [Unlocking](docs/design/unlocking.md) · [Themes](docs/design/themes.md) · [Security](docs/design/security.md) |
 

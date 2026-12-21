@@ -6,7 +6,7 @@
 //! start: after the switch to the real root, `/run` is the same mount, but
 //! no absolute path leads to it from Mlem's old root.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 
@@ -26,8 +26,8 @@ const FOLDER: &str = "systemd/ask-password";
 pub struct Agent {
     folder: Dir,
     pub watch: Watch,
-    /// The requests that were reported, by file.
-    known: BTreeSet<String>,
+    /// The requests that were reported, by file, with their sockets.
+    known: BTreeMap<String, String>,
 }
 
 impl Agent {
@@ -42,7 +42,7 @@ impl Agent {
         base.create_dirs(name, 0o755)?;
         let folder = base.dir(name)?;
         let watch = Watch::new(&folder)?;
-        Ok(Self { folder, watch, known: BTreeSet::new() })
+        Ok(Self { folder, watch, known: BTreeMap::new() })
     }
 
     /// Every request there now, and those that went away unseen: at the
@@ -56,7 +56,7 @@ impl Agent {
             }
         };
         let mut events = Vec::new();
-        let gone: Vec<String> = self.known.iter().filter(|file| !names.contains(file)).cloned().collect();
+        let gone: Vec<String> = self.known.keys().filter(|file| !names.contains(file)).cloned().collect();
         for file in gone {
             self.known.remove(&file);
             events.push(Event::Withdrawn { file });
@@ -80,7 +80,7 @@ impl Agent {
         for change in changes {
             match change {
                 Change::Written(name) if name.starts_with("ask.") => events.extend(self.read(&name)),
-                Change::Gone(name) if self.known.remove(&name) => {
+                Change::Gone(name) if self.known.remove(&name).is_some() => {
                     info!("request {name} has gone");
                     events.push(Event::Withdrawn { file: name });
                 }
@@ -92,6 +92,11 @@ impl Agent {
             }
         }
         events
+    }
+
+    /// The ask file of the request that this socket answers, for the log.
+    pub fn file_of(&self, socket: &str) -> Option<&str> {
+        self.known.iter().find(|(_, known)| *known == socket).map(|(file, _)| file.as_str())
     }
 
     /// Sends `+` and the passphrase to the request's socket, and nothing
@@ -112,7 +117,7 @@ impl Agent {
                     if request.id.is_empty() { String::new() } else { format!(", id {}", request.id) },
                     if request.echo { ", echo" } else { "" },
                 );
-                self.known.insert(name.to_owned());
+                self.known.insert(name.to_owned(), request.socket.clone());
                 Some(Event::Asked(request))
             }
             // Removed before it could be read: its Gone comes next.

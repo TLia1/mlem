@@ -2477,6 +2477,7 @@ dependencies = [
  "image",
  "mlem-core",
  "mlem-theme",
+ "serde_json",
  "toml",
  "xkbcommon",
  "zeroize",

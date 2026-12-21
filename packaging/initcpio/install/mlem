@@ -44,7 +44,7 @@ help() {
 Mlem, the boot splash: draws from the initramfs and asks for the passphrases
 of encrypted disks. Put it after 'systemd' in HOOKS, in the place of
 'plymouth'. Settings are read from /etc/mlem when the image is built: after a
-change, run 'mlem check', then rebuild the image.
+change, 'sudo mlem apply' checks them and builds every image anew.
 HELPEOF
 }
 

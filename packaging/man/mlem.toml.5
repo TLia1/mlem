@@ -1,0 +1,162 @@
+.TH MLEM.TOML 5 "" Mlem "Mlem Manual"
+.SH NAME
+mlem.toml \- settings of the Mlem boot splash
+.SH SYNOPSIS
+.I /etc/mlem/mlem.toml
+.br
+.I /etc/mlem/mlem.d/*.toml
+.SH DESCRIPTION
+How the boot splash behaves, and what can be set about its theme, in TOML.
+Every setting has a default, so neither file has to exist.
+Those in
+.I mlem.d
+are read later, in the order of their names, and change only what they name.
+.PP
+The settings are read when the initramfs is made, by
+.BR "mlem bundle" ,
+and by nothing else: a change counts from the next image.
+.B mlem check
+finds mistakes, and
+.B sudo mlem apply
+makes the images anew.
+.PP
+A mistake never keeps the initramfs from being made, nor the disk from being unlocked.
+A setting with a wrong value has its default and the rest of the file counts, and a file that is no TOML is left out.
+.PP
+.I /usr/lib/mlem/mlem.toml
+has every setting with its default, to copy from. Mlem does not read it.
+.SH SETTINGS
+.TP
+.BR version " = 1"
+The format of the file. The only setting outside of a section.
+.SS [splash]
+.TP
+.BR theme " = \(dqdefault\(dq"
+The theme: the name of a folder in
+.I /etc/mlem/themes
+or
+.IR /usr/share/mlem/themes ,
+.B \(dqdefault\(dq
+for the one built into the renderer, or
+.B \(dqplain\(dq
+for none: a colour and the prompt, drawn by
+.B mlemd
+itself.
+A theme that is missing or does not compile is replaced by the default one, and
+.B mlem bundle
+says why.
+.TP
+.BR details " = false"
+Start with the log shown, as Esc does.
+.TP
+.BR show_after " = 0"
+Seconds of the picture that was there before, alone, until the theme comes in.
+A prompt brings it at once.
+.SS [theme_options]
+The theme's own options, as its
+.B [defaults]
+names them, such as
+.B accent = \(dq#cba6f7\(dq
+or a picture's file.
+None by default.
+.B mlem check
+cannot know them: a name the theme does not have is said when the theme is shown, in the journal.
+.SS [display]
+.TP
+.BR gpu_wait " = 3"
+Seconds to wait for the real graphics driver before the theme animates on
+.BR simpledrm ,
+the firmware's framebuffer.
+.TP
+.BR scale " = \(dqauto\(dq"
+How many pixels are one of the theme's own:
+.B \(dqauto\(dq
+or a number from 0.5 to 8.
+.TP
+.BR light_dark_outputs " = true"
+Also show the splash on outputs the firmware left dark.
+Read, but not used yet: dark outputs are always lit.
+.SS [unlock]
+.TP
+.BR feedback " = \(dqdots\(dq"
+What shows while a passphrase is typed: a dot for each character, or
+.B \(dqnone\(dq
+for nothing at all.
+The theme never learns more than how many characters there are.
+.TP
+.BR layouts " = []"
+The keyboard layouts to type passphrases with.
+Read, but not used yet: the layouts are always those of
+.B XKBLAYOUT
+in
+.IR /etc/vconsole.conf ,
+as for the display manager.
+.TP
+.BR show_layout " = \(dqauto\(dq"
+When the prompt names the layout:
+.B \(dqauto\(dq
+when there is more than one,
+.B \(dqalways\(dq
+or
+.BR \(dqnever\(dq .
+Read, but not used yet: it is always
+.BR \(dqauto\(dq .
+.SS [handoff]
+.TP
+.BR catnip " = true"
+Believe the handoff variable of the Catnip boot manager, which describes its last picture, so that Mlem starts from the same one.
+.TP
+.BR firmware_logo " = true"
+Use the firmware's logo, from ACPI's BGRT table, when Catnip has said nothing.
+.TP
+.BR record " = true"
+Write
+.I /run/mlem/handoff.toml
+for the display manager: what is on each output when Mlem lets go.
+.SS [shutdown]
+.TP
+.BR enable " = true"
+The splash at reboot and power\-off.
+.SS [plain]
+The colours of the plain look, which is drawn when there is no theme, or while it starts, or when it has failed.
+.TP
+.BR background " = \(dq#000000\(dq"
+.TP
+.BR text " = \(dq#e2e2ea\(dq"
+.SH KERNEL COMMAND LINE
+These are read at boot, and change one boot only.
+.TP
+.BR mlem.enable=0 ", " plymouth.enable=0 ", " nosplash
+No splash. systemd asks for passphrases on the console.
+.TP
+.BI mlem.theme= NAME
+Another theme, if it is the one in the bundle,
+.BR default ,
+or
+.BR plain .
+.TP
+.B mlem.details=1
+Start with the log shown.
+.TP
+.B mlem.debug=1
+Write every event of the splash to the journal, without what was typed.
+.SH EXAMPLE
+.RS
+.nf
+version = 1
+
+[splash]
+theme = \(dqrise\(dq
+
+[theme_options]
+accent = \(dq#89b4fa\(dq
+
+[unlock]
+feedback = \(dqnone\(dq
+.fi
+.RE
+.SH SEE ALSO
+.BR mlem (1),
+.BR mlem\-theme (5),
+.BR mlemd (8),
+.BR vconsole.conf (5)

@@ -279,7 +279,7 @@ fn gather(folder: &Path, path: &Path, files: &mut Vec<(String, Vec<u8>)>, total:
 
 /// `XKBLAYOUT` and the others; without them, what systemd's table makes of
 /// `KEYMAP`, as `localectl` would; without that, `us`.
-fn names_from(vconsole: &str, kbd_model_map: &str, notes: &mut Vec<String>) -> Names {
+pub fn names_from(vconsole: &str, kbd_model_map: &str, notes: &mut Vec<String>) -> Names {
     let get = |key| env_file::get(vconsole, key).unwrap_or_default();
     let names = Names {
         layout: get("XKBLAYOUT"),

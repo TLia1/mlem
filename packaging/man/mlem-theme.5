@@ -1,0 +1,145 @@
+.TH MLEM\-THEME 5 "" Mlem "Mlem Manual"
+.SH NAME
+mlem\-theme \- themes of the Mlem boot splash
+.SH SYNOPSIS
+.IR /etc/mlem/themes/ NAME /
+.br
+.IR /usr/share/mlem/themes/ NAME /
+.SH DESCRIPTION
+A theme is a folder with a file in the language of Slint, a short
+.I theme.toml
+and its pictures, fonts and translations.
+It can draw anything, and runs in a sandbox without the network, other programs or files outside of its folder.
+It learns how many characters of a passphrase were typed, never what they are, and receives no keys.
+.PP
+A theme in
+.I /etc/mlem/themes
+hides one of the same name in
+.IR /usr/share/mlem/themes .
+Its files go into the initramfs when it is made, 16 MB at most with those of the themes it extends.
+.PP
+This shows one in a window, again whenever one of its files changes, and then makes it the splash of the next boots:
+.PP
+.RS
+.nf
+mlem\-preview ./my\-theme
+sudo cp \-r ./my\-theme /etc/mlem/themes/
+sudo mlem theme apply my\-theme
+.fi
+.RE
+.PP
+The guide, with everything that a theme can know, is at
+https://github.com/tlia1/mlem/blob/main/docs/themes.md.
+.SH FILES
+.TP
+.I theme.slint
+Or the file that
+.B entry
+names.
+Exports a component
+.BR Splash ,
+which inherits from
+.BR Window ,
+and imports what it needs from
+.B \(dq@mlem\(dq
+and
+.BR \(dq@mlem\-widgets\(dq .
+Mlem makes one for each output.
+Its
+.B in
+properties are the theme's options.
+.TP
+.I theme.toml
+What Mlem has to know before it compiles the theme. See below.
+.TP
+.I lang/*.po
+Translations, by language, as gettext writes them.
+.TP
+.I preview.png
+For a gallery. Mlem does not read it, and leaves it out of the initramfs.
+.SH THEME.TOML
+.TP
+.B [theme]
+.RS
+.TP
+.B name
+What it is called, for people.
+.TP
+.BR api " = 1"
+The version of the
+.B @mlem
+interface it was written for.
+.TP
+.BR entry " = \(dqtheme.slint\(dq"
+.TP
+.B extends
+Another theme, whose files and options it takes for everything it does not have itself, such as
+.BR \(dqdefault\(dq .
+At most eight in a row.
+.TP
+.BR phases " = [\(dqboot\(dq, \(dqshutdown\(dq, \(dqupdate\(dq]"
+The phases it draws. The default theme draws the others.
+.TP
+.BR own_details " = false"
+Whether it draws the log that Esc shows itself.
+.RE
+.TP
+.B [defaults]
+Its options, with their values, as the user's
+.B [theme_options]
+change them. A picture is a file of the theme's folder.
+.TP
+.B [images]
+Pictures that Mlem scales for each output before the boot, with a good filter:
+.BR "logo = { size = 128 }" ,
+in the theme's own pixels.
+.TP
+.B [sequences]
+Pictures shown one after another:
+.BR "spinner = { files = \(dqspinner/*.png\(dq, fps = 30, loop = true }" .
+.TP
+.B [fonts]
+.BR files ,
+the fonts of the folder that the theme uses.
+.TP
+.B [transitions]
+.B entry
+is how it comes in over the picture that was there:
+.B \(dqfade 400ms\(dq
+or
+.BR \(dqown\(dq ,
+when it starts from that picture itself.
+.B farewell
+is what it plays before the display manager takes over.
+.SH THE @mlem INTERFACE
+A theme reads the global
+.BR Mlem :
+.BR phase ,
+.B progress
+and
+.BR progress\-known ,
+.BR status ,
+.BR messages ,
+.B prompt
+(its kind, message, disk, number of characters, wrong tries, Caps Lock, layout),
+.BR bridge ,
+the picture that was on screen when Mlem started,
+.BR monitor ,
+.BR details ,
+.BR log ,
+.BR os ,
+.BR snapshot ,
+.B leaving
+and
+.BR update\-progress .
+It can change none of them.
+.SH IF A THEME FAILS
+A theme that does not compile is replaced by the default theme when the initramfs is made.
+One that crashes or hangs at boot is started once more, then
+.B mlemd
+draws the plain look until the end of the boot.
+Neither costs a typed character.
+.SH SEE ALSO
+.BR mlem (1),
+.BR mlem.toml (5),
+.BR mlem\-preview (1)

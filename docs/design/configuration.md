@@ -56,6 +56,8 @@ Settings, themes and the keymap are read by `mlem bundle`, when the initramfs is
 
 The price is that a change needs a new initramfs. `mlem apply` checks everything and then rebuilds it with the generator that is installed (`mkinitcpio -P`, `dracut --regenerate-all`, or `kernel-install` for UKIs), and says that it does. `mlem theme apply NAME` changes the theme and does the same. `mlem doctor` warns when `/etc/mlem` is newer than the bundle in the current initramfs.
 
+What M7 built. `mlem apply` refuses to run while a setting has an error, then runs `mkinitcpio -P`, or `dracut --regenerate-all --force` where there is no mkinitcpio, and says so when `mlem` is not in `HOOKS`. `kernel-install` is not run: on Arch, mkinitcpio makes the UKIs too. `mlem theme apply NAME` compiles the theme first, changes only the `theme` line of `mlem.toml`, keeping its comments, and says when a file in `mlem.d` sets another theme over it. `mlem doctor` compares the time of each image in `/boot` and of each UKI with that of the newest file Mlem reads: `/etc/mlem`, `vconsole.conf`, `locale.conf`, `/usr/lib/mlem` and the installed themes. It cannot read the bundle inside an image, which only root may, and a newer image is enough.
+
 ## The bundle
 
 One file, `/usr/lib/mlem/bundle` in the initramfs, made by `mlem bundle`. It holds:

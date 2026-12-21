@@ -1,0 +1,117 @@
+.TH MLEMD 8 "" Mlem "Mlem Manual"
+.SH NAME
+mlemd \- the daemon of the Mlem boot splash
+.SH SYNOPSIS
+.B /usr/lib/mlem/mlemd
+.RB [ \-\-phase=reboot | poweroff | halt | kexec ]
+.br
+.B /usr/lib/mlem/mlemd restore\-console
+.PP
+.I mlem.service
+.br
+.IR mlem\-shutdown@ PHASE .service
+.SH DESCRIPTION
+.B mlemd
+draws the boot splash from early in the initramfs until the display manager takes over.
+It starts from the picture that is on screen, Catnip's last frame or the firmware's logo, and draws it again pixel for pixel, so that nothing changes when it comes.
+It answers systemd's requests for passphrases, as a password agent, and listens on Plymouth's socket, so that systemd and display managers talk to it as they would to Plymouth.
+.PP
+It is the only part that runs as root.
+It holds the graphics cards, the keyboards and the passphrase, and starts
+.BR mlem\-renderer ,
+which draws the theme in a sandbox and learns nothing but how many characters were typed.
+.PP
+systemd starts it as
+.I mlem.service
+in the initramfs, and it goes on in the real root without being started again.
+It leaves when a display manager says
+.BR "plymouth deactivate" ,
+then
+.BR "plymouth quit \-\-retain\-splash" ,
+or at
+.I multi\-user.target
+when there is none, and by itself 30 s after that at the latest.
+At reboot and power\-off,
+.IR mlem\-shutdown@ PHASE .service
+starts it again with
+.BR \-\-phase .
+.SH COMMANDS
+.TP
+.BR \-\-phase= PHASE
+Show the theme's phase for a reboot, a power\-off, a halt or a kexec, until the machine stops.
+If another
+.B mlemd
+is still there, as during an offline update, it is told the phase instead.
+.TP
+.B restore\-console
+After
+.B mlemd
+has crashed or been killed, give the console back, so that systemd's own prompt can be read and typed at.
+After a clean end it does nothing.
+.I mlem.service
+runs it as
+.BR ExecStopPost= .
+.SH KEYS
+These work at every prompt, whatever the theme draws.
+.TP
+.B Enter
+Send the passphrase.
+.TP
+.B Backspace
+Remove the last character.
+.B Ctrl+U
+removes all of them.
+.TP
+.B Esc
+Show the log, or hide it. While a passphrase is typed, the first Esc clears the field.
+.TP
+.RB "The layout switch of " XKBOPTIONS
+The next keyboard layout.
+.TP
+.B Ctrl+Alt+F1 \fRto\fB F12
+Another VT, once the real root is there.
+.TP
+.B Ctrl+Alt+Delete
+Left to systemd, as without a splash.
+.SH IF SOMETHING DOES NOT WORK
+There is always a way to the disk.
+When
+.B mlemd
+crashes, the keyboard is let go, the console comes back, and systemd's own prompt, which has waited beside Mlem all along, asks for the same passphrase.
+systemd's watchdog does the same after 10 s if
+.B mlemd
+hangs.
+A theme that fails gives way to the default theme, then to the plain look.
+.PP
+Adding
+.B mlem.enable=0
+to the kernel command line, in the boot manager's editor, boots without the splash.
+.PP
+.B mlem doctor
+looks for what is wrong, and
+.B mlem log
+shows the last boot as Mlem saw it.
+.SH FILES
+.TP
+.I /usr/lib/mlem/bundle
+In the initramfs: the settings, the theme, the keymap and the pictures, made by
+.BR "mlem bundle" .
+.TP
+.I /run/systemd/ask\-password
+Where systemd asks for passphrases.
+.TP
+.I /run/mlem/boot.toml
+What this boot took, for
+.BR "mlem save" .
+.TP
+.I /run/mlem/handoff.toml
+What was on each output when Mlem let go, for the display manager.
+.TP
+.I /var/lib/mlem/state.toml
+The last boots' timings, which progress is measured against.
+.SH SEE ALSO
+.BR mlem (1),
+.BR mlem.toml (5),
+.BR mlem\-theme (5),
+.BR systemd\-ask\-password\-console.service (8),
+.BR systemd\-cryptsetup (8)

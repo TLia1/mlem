@@ -861,6 +861,7 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
                 bail!("deactivate was answered in {:.1} ms, more than 20 ms", answered.as_secs_f64() * 1000.0);
             }
             boot.check_record()?;
+            boot.mlem_log()?;
         }
         Scenario::TwoDisks => two_disks(boot)?,
         Scenario::Token => token(boot)?,
@@ -1998,6 +1999,31 @@ impl Boot {
             bail!("tty{} was in front after Ctrl+Alt+Backspace, not tty{}", back.0, before.0);
         }
         self.note("Ctrl+Alt+Backspace ended a second mlem try, and tty1 came back.");
+        Ok(())
+    }
+
+    /// `mlem log` in the VM, once Mlem has left (docs/commands.md, "mlem
+    /// log"): the boot read back from the journal, with the passphrase
+    /// answered here and who took the display. Kept as `mlem-log.txt`.
+    fn mlem_log(&mut self) -> Result<()> {
+        let id = self.start_mlem(&["log"])?;
+        let (status, printed) = self.ran(id, Duration::from_secs(30))?;
+        fs::write(self.running.dir.join("mlem-log.txt"), &printed)?;
+        if status != 0 {
+            bail!("mlem log ended with {status}: {}", printed.trim());
+        }
+        let wanted = [
+            "Mlem in this boot, which began ",
+            "asked for by PID ",
+            "answered, ",
+            "plymouth: deactivate from PID ",
+            "answered here, after ",
+        ];
+        if let Some(missing) = wanted.iter().find(|text| !printed.contains(*text)) {
+            bail!("mlem log does not say {missing:?}:\n{printed}");
+        }
+        let who = printed.lines().find_map(|line| line.split("plymouth: deactivate from ").nth(1)).unwrap_or("?");
+        self.note(&format!("mlem log tells the boot: the request, its answer here, and deactivate from {who}."));
         Ok(())
     }
 

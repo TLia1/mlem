@@ -1,0 +1,28 @@
+# The units are enabled by links of the package, and mkinitcpio's own pacman
+# hook makes the images anew whenever this package changes a file in
+# /usr/lib/initcpio. What is left is HOOKS, which only the administrator
+# writes.
+
+_hooks() {
+  local hooks
+  hooks=$(sed -n 's/^[[:space:]]*HOOKS=(\(.*\))/\1/p' /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf 2>/dev/null | tail -n 1)
+  [[ -n $hooks && " $hooks " != *" mlem "* ]] || return 0
+  cat <<'END'
+==> Mlem is not in the initramfs yet. In HOOKS of /etc/mkinitcpio.conf, put
+    mlem after systemd, in the place of plymouth, then:
+      mlem doctor
+      sudo mlem apply
+END
+}
+
+post_install() {
+  _hooks
+  cat <<'END'
+==> Mlem reads its settings and theme when the initramfs is made: after a
+    change in /etc/mlem, `sudo mlem apply`. `mlem doctor` checks the rest.
+END
+}
+
+post_upgrade() {
+  _hooks
+}

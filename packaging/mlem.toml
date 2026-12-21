@@ -5,7 +5,7 @@
 # names, and change only what they name.
 #
 # Settings are read when the initramfs is built, by `mlem bundle`: after a
-# change, rebuild it (`mkinitcpio -P`, or `dracut --regenerate-all`).
+# change, `sudo mlem apply` builds every image anew.
 # `mlem check` says what is wrong, with the line and column.
 
 version = 1
@@ -28,16 +28,18 @@ show_after = 0
 gpu_wait = 3
 # "auto", or a number from 0.5 to 8.
 scale = "auto"
-# Also show the splash on outputs the firmware left dark.
+# Also show the splash on outputs the firmware left dark. Read, but not
+# used yet: they are always lit.
 light_dark_outputs = true
 
 [unlock]
 # "dots", or "none": nothing shows how much was typed.
 feedback = "dots"
 # The layouts to type the passphrase with. Empty: the layout of
-# /etc/vconsole.conf.
+# /etc/vconsole.conf. Read, but not used yet: that layout is always used.
 layouts = []
-# "auto" (when there is more than one), "always" or "never".
+# When the prompt names the layout: "auto" (when there is more than one),
+# "always" or "never". Read, but not used yet: always "auto".
 show_layout = "auto"
 
 [handoff]

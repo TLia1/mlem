@@ -1,0 +1,103 @@
+# Maintainer: TLia1 <https://github.com/tlia1>
+
+# From GitHub, or from another repository, such as the one on this computer:
+#
+#   MLEM_SOURCE="git+file:///home/me/mlem" makepkg
+_source=${MLEM_SOURCE:-git+https://github.com/tlia1/mlem.git}
+
+pkgbase=mlem-git
+pkgname=(mlem-git mlem-preview-git)
+pkgver=0.1.0
+pkgrel=1
+arch=(x86_64 aarch64)
+url='https://github.com/tlia1/mlem'
+# The second one is for the font that the programs have built in.
+license=(GPL-3.0-or-later OFL-1.1)
+makedepends=(
+  cargo
+  fontconfig
+  git
+  glibc
+  libx11
+  libxkbcommon
+  xkeyboard-config
+)
+# The programs are stripped when they are linked, so nothing is left for a
+# -debug package. And rustc cannot read what GCC leaves for its own LTO.
+options=(!debug !lto)
+source=("mlem::$_source")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd mlem
+  local version
+  version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+  printf '%s.r%s.g%s' "${version//-/_}" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd mlem
+  cargo fetch --locked
+}
+
+build() {
+  cd mlem
+  export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target
+  # Puts all that the packages install into target/dist, the renderer
+  # linked statically.
+  cargo xtask dist
+}
+
+check() {
+  cd mlem
+  export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=target
+  cargo test --locked --workspace
+}
+
+# What `cargo xtask dist` has laid out under this name.
+_install() {
+  cp --recursive --no-preserve=ownership "mlem/target/dist/$1/." "$pkgdir"
+  install -Dm644 mlem/crates/mlemd/fonts/LICENSE-Inter.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE-Inter.txt"
+}
+
+package_mlem-git() {
+  pkgdesc='A boot splash that asks for passphrases and hands over to the display manager without a gap'
+  depends=(
+    fontconfig
+    glibc
+    libgcc
+    libxkbcommon
+    systemd
+    xkeyboard-config
+  )
+  optdepends=(
+    'mkinitcpio: the initramfs hook, after systemd in HOOKS'
+    'dracut: the initramfs module, instead of mkinitcpio (not tried yet)'
+    'libx11: dead keys and Compose at the prompt'
+    'mlem-preview-git: shows themes in a window'
+  )
+  # It answers to Plymouth's name in every way that others use: the socket,
+  # the command and the units.
+  provides=("mlem=$pkgver" plymouth)
+  conflicts=(mlem plymouth)
+  install=mlem.install
+  _install mlem
+}
+
+package_mlem-preview-git() {
+  pkgdesc='Shows themes of the Mlem boot splash in a window'
+  depends=(
+    fontconfig
+    glibc
+    libgcc
+  )
+  optdepends=(
+    'wayland: for Wayland desktops'
+    'libxkbcommon-x11: for X11 desktops'
+    'libx11: for X11 desktops'
+  )
+  provides=("mlem-preview=$pkgver")
+  conflicts=(mlem-preview)
+  _install mlem-preview
+}

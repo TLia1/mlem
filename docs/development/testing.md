@@ -46,7 +46,7 @@ Together they cover what the eye sees. A phone filming at 240 frames per second 
 | `catnip-mismatch` | Catnip's picture is not in the bundle: the bridge frame is its colour, and the theme comes in over it |
 | `no-catnip` | OVMF starts the kernel directly: the firmware's logo is the bridge frame |
 | `mode-change` | Catnip set another mode than the firmware's: Mlem keeps it, and makes no mode-set |
-| `to-mrrp` | `deactivate` is answered within 20 ms; Mlem's last frame stays until the greeter's first; the handoff record is there and then gone. In M2, with the Mrrp installed on the host: `deactivate` within 20 ms, no console text before the login screen, Mlem gone at `quit`, and a login opens the session |
+| `to-mrrp` | `deactivate` is answered within 20 ms; Mlem's last frame stays until the greeter's first; the handoff record is there and then gone. In M2, with the Mrrp installed on the host: `deactivate` within 20 ms, no console text before the login screen, Mlem gone at `quit`, and a login opens the session. From M7, `mlem log` in the VM tells the boot back: the request, its answer at Mlem's prompt, and who said `deactivate` |
 | `to-getty` | Without a display manager, the console shows a login prompt after `quit` |
 | `to-gdm`, `to-sddm` | As `to-mrrp`, with that display manager, if it is installed on the host |
 | `plymouth-command` | Every option of the `plymouth` command does what the [table](../design/compatibility.md#the-plymouth-command) says |
@@ -60,7 +60,7 @@ Together they cover what the eye sees. A phone filming at 240 frames per second 
 
 ## Real hardware
 
-The checklist comes with M7, in `docs/hardware.md`. It covers a cold boot with an encrypted root, a wrong passphrase, a second disk, the TPM where there is one, the first boot after a kernel update, two monitors, a rotated panel where there is one, reboot, and a film at 240 frames per second of a boot from power-on to the login screen, in which no frame may be black or show text after the firmware's logo. On machines with two GPUs it is gone through once with the panel alone and once with an external monitor.
+The checklist is in [Hardware tests](../hardware.md). It covers a cold boot with an encrypted root, a wrong passphrase, a second disk, the TPM where there is one, the first boot after a kernel update, two monitors, a rotated panel where there is one, reboot, and a film at 240 frames per second of a boot from power-on to the login screen, in which no frame may be black or show text after the firmware's logo. On machines with two GPUs it is gone through once with the panel alone and once with an external monitor.
 
 1.0 needs at least: the laptop (Intel panel, NVIDIA on HDMI), a desktop with AMD graphics, and one with NVIDIA's own driver, to show how [what Mlem cannot fix](../design/handoff.md#what-mlem-cannot-fix) looks.
 

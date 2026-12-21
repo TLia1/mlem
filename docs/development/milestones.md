@@ -199,6 +199,29 @@ Penumbra's pack, its themes for Catnip, Mlem and Mrrp made to hand over to each 
 
 **Done when** Mlem is the laptop's only boot splash for two weeks.
 
+What M7 built:
+
+- **The packages.** `cargo xtask dist` lays out `mlem-git` and `mlem-preview-git` in `target/dist`, with the renderer static, and `packaging/PKGBUILD` makes packages of them, as Mrrp's does. The units are enabled by links in the package. [Packaging](packaging.md#the-package) has the decisions.
+- **`mlem doctor`** looks at Mlem's place as well as at the picture: its programs, `HOOKS`, whether each image was made after the last change, the units and what is left of Plymouth's; then the settings, the theme, the keyboard, and how `mlemd` fared in this boot. It ends with "No problems." or how many.
+- **`mlem log`**, from the journal. `mlemd` now names who asked for each step of the handoff, and which request each answer was for.
+- **`mlem apply`, `mlem theme list` and `mlem theme apply`**, which the design had and nobody had built.
+- **The manual pages**, `mlem(1)`, `mlem.toml(5)`, `mlem-theme(5)`, `mlemd(8)` and `mlem-preview(1)`, and tests that every command and setting is in them.
+- **The users' documents**: [installing](../install.md), [configuration](../configuration.md), [themes](../themes.md), [commands and keys](../commands.md), [troubleshooting](../troubleshooting.md) and [the hardware checklist](../hardware.md).
+
+Step 4, and the two weeks, are on the laptop, with root: [Installing](../install.md#making-it-the-splash) has the steps.
+
+**Watch out**
+
+- makepkg sets `RUSTFLAGS`, from `/etc/makepkg.conf.d/rust.conf`, and Cargo then ignores the flags of `[target]` and `CARGO_TARGET_…_RUSTFLAGS`: built as the VM builds it, the renderer would come out linked to the libraries of the initramfs. `cargo xtask dist` passes makepkg's flags and `+crt-static` together in `CARGO_ENCODED_RUSTFLAGS`, and refuses a renderer with an interpreter.
+- "Plymouth still installed" cannot be: the package has Plymouth's `/usr/bin/plymouth` and its two units, so pacman removes one for the other. `mlem try` is the way to try Mlem while Plymouth is the splash, and Plymouth's package stays in pacman's cache for the way back.
+- Plymouth's Arch package enables its units by links in `/usr/lib/systemd/system`, which `systemctl is-enabled` calls `static`. Mlem's does the same.
+- Installing the package makes every image anew, through mkinitcpio's pacman hook, since it adds a file to `/usr/lib/initcpio`. `HOOKS` has to be changed before, or the images are made without a splash; they still boot.
+- The laptop's root is not encrypted. The prompt in the initramfs is tested in the VM only, and on the laptop with a LUKS file in `/etc/crypttab`, which asks in the real root *(laptop)*.
+- The laptop's console keymap is `fr`, and its XKB layout `fr(latin9)`: they differ on the key left of 1, where Mlem types `œ` and the console `²` *(laptop)*. `mlem doctor` finds it, and `KEYMAP=fr-latin9` makes them one.
+- `display.light_dark_outputs`, `unlock.layouts` and `unlock.show_layout` are read, checked, and not used: the manual and [Configuration](../configuration.md) say so.
+- A package build takes 7.1 GB under its folder, since `check()` builds every test as well *(laptop)*. In the scratch folder it ran out of room in the middle of the tests.
+- `mlem log` needs the right to read the system's journal. A normal user sees nothing of Mlem's, and is told why.
+
 ## M8 · Hardening and 1.0
 
 1. seccomp for the renderer, completed; a review of what `mlemd` can be made to do.

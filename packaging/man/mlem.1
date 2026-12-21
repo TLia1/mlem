@@ -1,0 +1,259 @@
+.TH MLEM 1 "" Mlem "Mlem Manual"
+.SH NAME
+mlem \- manage the Mlem boot splash
+.SH SYNOPSIS
+.B mlem check
+.RB [ \-\-root
+.IR DIR ]
+.br
+.B mlem doctor
+.RB [ \-\-esp
+.IR DIR ]
+.br
+.B mlem log
+.RB [ \-\-boot
+.IR N ]
+.RB [ \-\-file
+.IR FILE ]
+.br
+.B mlem apply
+.br
+.B mlem theme list
+.br
+.B mlem theme apply
+.I NAME
+.RB [ \-\-no\-initramfs ]
+.br
+.B mlem try
+.RI [ THEME ]
+.br
+.B mlem import\-plymouth
+.I THEME
+.RB [ \-\-to
+.IR DIR ]
+.RB [ \-\-force ]
+.br
+.B mlem bundle \-\-out
+.I DIR
+.RB [ \-\-root
+.IR DIR ]
+.RB [ \-\-catnipctl
+.IR PROGRAM ]
+.RB [ \-\-esp
+.IR DIR ]
+.br
+.B mlem save
+.br
+.B mlem quit
+.RB [ \-\-retain\-splash ]
+.RB [ \-\-after
+.IR SECONDS ]
+.br
+.B mlem wait
+.br
+.B plymouth
+.RI [ OPTION ...]
+.RI [ COMMAND ]
+.SH DESCRIPTION
+Mlem draws the boot splash: from the initramfs to the login screen, and at shutdown.
+It asks for the passphrases of encrypted disks, and hands its last picture to the display manager.
+.B mlem
+looks after it: it finds mistakes, shows what happened at boot, and changes the theme.
+.PP
+Mlem reads its settings, its theme and the keyboard layout only when the initramfs is made.
+A change counts from the next image:
+.B mlem apply
+makes them all anew.
+.SH COMMANDS
+.TP
+.BR check " [\fB\-\-root\fR \fIDIR\fR]"
+Print every mistake in
+.I /etc/mlem/mlem.toml
+and
+.IR /etc/mlem/mlem.d/*.toml ,
+with the file, the line and the column.
+Fails if a setting is wrong, not if there are only warnings.
+.TP
+.BR doctor " [\fB\-\-esp\fR \fIDIR\fR]"
+Look at what keeps the boot's picture whole and at Mlem's place in the system, and say what to do.
+It reads the kernel's command line and configuration, the UKIs on the ESP,
+.B HOOKS
+in
+.I /etc/mkinitcpio.conf
+and whether each image was made after the last change to Mlem, the units of the real root, the settings, whether the theme compiles, and the keyboard: the console's keymap and Mlem's layout have to type the same characters, or a passphrase typed at systemd's own prompt is another one.
+Then what Catnip and the firmware left on screen this boot, and how
+.B mlemd
+fared.
+Changes nothing and needs no rights, but some files only root may read.
+Fails if it finds a problem, not for a note.
+.TP
+.BR log " [\fB\-\-boot\fR \fIN\fR] [\fB\-\-file\fR \fIFILE\fR]"
+Show one boot of Mlem from the journal, as a timeline in seconds since power\-on: the bridge frame, the graphics cards and outputs as they came, each passphrase request and how long it took to answer, the handoff and who asked for it, and every warning and error.
+Never what was typed: that is not in the journal either.
+.I N
+counts as
+.BR journalctl (1)
+does: 0 is this boot, \-1 the one before.
+.I FILE
+is the output of
+.B journalctl \-\-output=json
+instead, for example from another machine.
+It needs the right to read the system's journal: root, or a member of the group
+.BR wheel ,
+.B adm
+or
+.BR systemd\-journal .
+.TP
+.B apply
+Check the settings, then make every initramfs anew with the generator that is installed:
+.B mkinitcpio \-P
+or
+.BR "dracut \-\-regenerate\-all \-\-force" .
+Nothing is made while a setting is wrong.
+Root only.
+.TP
+.B theme list
+List the installed themes, with a star at the one that
+.I mlem.toml
+names.
+.B default
+is built into the renderer, and
+.B plain
+is no theme at all.
+.TP
+.BR "theme apply " "\fINAME\fR [\fB\-\-no\-initramfs\fR]"
+Use a theme from the next boot on: once it compiles, change the
+.B theme
+line of
+.I /etc/mlem/mlem.toml
+and nothing else, then do what
+.B mlem apply
+does.
+A theme that does not compile is refused.
+Root only.
+.TP
+.BR try " [\fITHEME\fR]"
+Run
+.B mlemd
+with a theme on a VT that nobody uses, and play a boot to it, with a passphrase prompt that refuses
+.B wrong
+and takes anything else.
+The VT that was in front comes back at the end.
+Ctrl+Alt+Backspace ends it at once.
+Root only.
+.TP
+.BR import\-plymouth " \fITHEME\fR [\fB\-\-to\fR \fIDIR\fR] [\fB\-\-force\fR]"
+Convert a theme of Plymouth's two\-step plugin into one of Mlem's, in
+.IR /etc/mlem/themes/ NAME
+or
+.IR DIR ,
+and say what could not be converted.
+.I THEME
+is a name in
+.IR /usr/share/plymouth/themes ,
+a folder, or a
+.I .plymouth
+file.
+.TP
+.BR bundle " \fB\-\-out\fR \fIDIR\fR ..."
+Write the bundle, the one file in the initramfs with Mlem's settings, theme, keymap and pictures, into
+.IR DIR .
+The initramfs hooks run it.
+It never fails on a wrong setting or theme: it takes the default, and says so.
+.TP
+.B save
+Add the boot that
+.B mlemd
+left in
+.I /run/mlem
+to the timings of earlier boots, which progress is measured against.
+.I mlem\-save.service
+runs it.
+.TP
+.BR quit " [\fB\-\-retain\-splash\fR] [\fB\-\-after\fR \fISECONDS\fR]"
+Tell
+.B mlemd
+to leave, as
+.B plymouth quit
+does.
+.TP
+.B wait
+Wait until
+.B mlemd
+has left.
+.SH PLYMOUTH'S COMMAND
+.I /usr/bin/plymouth
+is a link to
+.BR mlem ,
+which then takes Plymouth's options and commands, so that systemd and display managers need no change:
+.BR \-\-ping ,
+.BR \-\-wait ,
+.BR \-\-quit ,
+.BR \-\-show\-splash ,
+.BR \-\-hide\-splash ,
+.BR "quit \-\-retain\-splash" ,
+.BR deactivate ,
+.BR reactivate ,
+.BR display\-message ,
+.BR ask\-for\-password ,
+.BR change\-mode ,
+.B system\-update
+and the others.
+.B reload
+and
+.B watch\-keystroke
+are refused.
+.B plymouth\-set\-default\-theme
+is not there:
+.B mlem theme apply
+does its work.
+.SH EXIT STATUS
+0 if all went well, 1 if something failed or
+.B check
+or
+.B doctor
+found a problem, and 2 if the command line was not understood.
+.SH FILES
+.TP
+.I /etc/mlem/mlem.toml\fR, \fI/etc/mlem/mlem.d/*.toml
+The settings: see
+.BR mlem.toml (5).
+.TP
+.I /etc/mlem/themes\fR, \fI/usr/share/mlem/themes
+Themes: see
+.BR mlem\-theme (5).
+.TP
+.I /var/lib/mlem/state.toml
+The timings of the last five boots.
+.TP
+.I /run/mlem
+What
+.B mlemd
+left of this boot, and the handoff record for the display manager.
+.SH EXAMPLES
+Look at a theme on this desktop, then use it from the next boot on:
+.PP
+.RS
+.nf
+mlem\-preview rise
+sudo mlem theme apply rise
+.fi
+.RE
+.PP
+Find out what went wrong at the last boot:
+.PP
+.RS
+.nf
+mlem doctor
+sudo mlem log \-\-boot \-1
+.fi
+.RE
+.SH SEE ALSO
+.BR mlem.toml (5),
+.BR mlem\-theme (5),
+.BR mlemd (8),
+.BR mlem\-preview (1),
+.BR mkinitcpio (8),
+.BR systemd\-ask\-password (1)
+.PP
+https://github.com/tlia1/mlem

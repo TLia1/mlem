@@ -1,6 +1,6 @@
 # Packaging
 
-The package is called `mlem`. It conflicts with `plymouth` and provides it, because it answers to Plymouth's name in every way that others use. It is planned for M7; this is what it is to install.
+The packages are `mlem-git` and `mlem-preview-git`, made by [`packaging/PKGBUILD`](../../packaging/PKGBUILD) from what `cargo xtask dist` lays out in `target/dist`. `mlem-git` conflicts with `plymouth` and provides it, because it answers to Plymouth's name in every way that others use, and has the same files: `/usr/bin/plymouth` and two units. This is what it installs.
 
 | Path | Contents |
 | --- | --- |
@@ -8,13 +8,28 @@ The package is called `mlem`. It conflicts with `plymouth` and provides it, beca
 | `/usr/bin/plymouth` | A link to `mlem` |
 | `/usr/lib/mlem/` | `mlemd`, `mlem-renderer`, and `mlem.toml` with every setting (`packaging/mlem.toml`) |
 | `/usr/share/mlem/themes/` | Bundled themes |
-| `/usr/lib/systemd/system/` | `mlem.service`, `mlem-quit-late.service`, `mlem-shutdown@.service`, `mlem-save.service`, and `plymouth-quit.service` and `plymouth-quit-wait.service` for others to name |
+| `/usr/lib/systemd/system/` | `mlem.service`, `mlem-quit-late.service`, `mlem-shutdown@.service`, `mlem-save.service`, and `plymouth-quit.service` and `plymouth-quit-wait.service` for others to name; the links in `*.target.wants` that enable them |
 | `/usr/lib/initcpio/` | The mkinitcpio hook `mlem`: `install/mlem` |
 | `/usr/lib/dracut/modules.d/90mlem/` | The dracut module |
 | `/usr/lib/tmpfiles.d/mlem.conf` | `d /var/lib/mlem 0755 root root` |
-| `/usr/share/man/` | `mlem(1)`, `mlem.toml(5)`, `mlem-theme(5)`, `mlemd(8)` |
+| `/usr/share/man/` | `mlem(1)`, `mlem.toml(5)`, `mlem-theme(5)`, `mlemd(8)` (`packaging/man`) |
+| `/usr/share/licenses/mlem-git/` | The licence of the Inter font, which the programs have built in |
 
-`mlem-preview` is a separate package, because it needs a desktop's libraries. On Arch, the dependencies of `mlem` are `systemd` and `libxkbcommon`.
+`mlem-preview-git` has `/usr/bin/mlem-preview` and `mlem-preview(1)`. It is a separate package, because it needs a desktop's libraries.
+
+On Arch, `mlem-git` depends on `systemd`, `libxkbcommon` and `xkeyboard-config` for `mlemd` and the keymap, and on `fontconfig` for `mlem`, which compiles themes as the renderer will. `libx11` is optional: its Compose tables are what dead keys need. `mkinitcpio` is optional as well, since dracut can take its place.
+
+## The package
+
+| Decision | Why | Rejected |
+| --- | --- | --- |
+| `mlem-git`, built from a Git repository, as `mrrp-git` is | There are no releases yet. `MLEM_SOURCE` names another repository, such as this checkout | A package from a tarball |
+| The units are enabled by links in the package, in `/usr/lib/systemd/system/*.wants` | Plymouth's own package does the same, so nothing has to be enabled after it is installed, and nothing is left enabled after it is removed. `systemctl is-enabled` calls them `static` | `systemctl enable` in `mlem.install`, or presets |
+| `HOOKS` is left to the administrator; `mlem.install` says what to change | `/etc/mkinitcpio.conf` is theirs, and an image without a splash still boots | Editing it from the package |
+| No image is made by the package | mkinitcpio's pacman hook makes every image anew when a file in `/usr/lib/initcpio` changes, which installing Mlem does | `mkinitcpio -P` in `mlem.install`, which would run it twice |
+| The renderer is built by `cargo xtask dist`, not by `cargo build` in the PKGBUILD | It has to be static, and makepkg's `RUSTFLAGS` would undo that, see below | A static renderer from `.cargo/config.toml` |
+
+`cargo xtask dist` builds `mlemd` and `mlem` as usual, then the renderer with `--target` the host's triple and `+crt-static`, and checks that the result has no `PT_INTERP`: a renderer linked to the initramfs's libraries would not start again after the switch to the real root.
 
 ## The unit
 
@@ -70,7 +85,9 @@ Two more, from M5, for the real root:
 | Unit | Runs | Enabled as |
 | --- | --- | --- |
 | `mlem-save.service` | `mlem save`, `Type=oneshot`, after `plymouth-quit-wait.service`, if `/run/mlem/boot.toml` is there | Wanted by `multi-user.target` |
-| `mlem-shutdown@.service` | `@/usr/lib/mlem/mlemd @mlemd --phase=%i`, `Type=notify`, `SurviveFinalKillSignal=yes`, `Slice=system.slice`, after the display manager and `getty@tty1.service`, before `systemd-%i.service` | `systemctl enable mlem-shutdown@reboot mlem-shutdown@poweroff mlem-shutdown@halt mlem-shutdown@kexec`, each wanted by its target |
+| `mlem-shutdown@.service` | `@/usr/lib/mlem/mlemd @mlemd --phase=%i`, `Type=notify`, `SurviveFinalKillSignal=yes`, `Slice=system.slice`, after the display manager and `getty@tty1.service`, before `systemd-%i.service` | `mlem-shutdown@reboot`, `@poweroff`, `@halt` and `@kexec`, each wanted by its target |
+
+The package links all of them into the `.wants` folders of their targets, as `systemctl enable` would.
 
 The `reboot`, `poweroff` and `update` scenarios boot with them *(VM)*. `/usr/lib/mlem/mlem-renderer` has to be in the real root as well as in the initramfs: the splash on the way down starts it from there.
 
@@ -90,7 +107,7 @@ The DRM and keyboard drivers come from the `kms` and `keyboard` hooks, as with P
 
 The theme that `splash.theme` names goes into the bundle with its files, from `/etc/mlem/themes`, or else `/usr/share/mlem/themes`. `mlem bundle` compiles it first, as the renderer would: a theme that does not compile is left out, the bundle's log says why, and the default theme, which is in the renderer, is shown. The dracut module (`packaging/dracut/90mlem`) adds the same files.
 
-The renderer is built for `x86_64-unknown-linux-gnu` with `+crt-static`, and finds no fonts on the system (Slint's `fontconfig-dlopen` finds no `libfontconfig` in a static program). It is 15.7 MB, stripped *(laptop)*. [`cargo xtask size`](README.md) says what that costs the initramfs.
+The renderer is built for `x86_64-unknown-linux-gnu` with `+crt-static`, and finds no fonts on the system (Slint's `fontconfig-dlopen` finds no `libfontconfig` in a static program). It is 15.8 MB, stripped, from `cargo xtask dist`, and 15.6 MB with makepkg's flags *(laptop)*; `mlemd` is 1.1 MB. [`cargo xtask size`](README.md) says what that costs the initramfs.
 
 ## For other distributions
 

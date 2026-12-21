@@ -1,0 +1,90 @@
+.TH MLEM\-PREVIEW 1 "" Mlem "Mlem Manual"
+.SH NAME
+mlem\-preview \- show a theme of the Mlem boot splash in a window
+.SH SYNOPSIS
+.B mlem\-preview
+.RI [ OPTION ...]
+.RI [ THEME ]
+.SH DESCRIPTION
+Shows a theme in a window of the desktop, with a made\-up boot whose prompt takes keys.
+It draws as the boot splash does, and loads the theme again whenever one of its files is saved, so that a theme can be written without a reboot.
+.I THEME
+is the name of an installed theme or a folder, and
+.B default
+without one.
+.SH OPTIONS
+.TP
+.BI \-o " NAME" = VALUE "\fR, \fP\-\-option " NAME = VALUE
+Set an option of the theme, as
+.B [theme_options]
+in
+.BR mlem.toml (5)
+does.
+.TP
+.BI \-\-size " WIDTH" x HEIGHT
+The output's size in pixels. 1920x1080 by default.
+.TP
+.BI \-\-scale " SCALE"
+How many pixels are one of the theme's own. By default, as Catnip counts them from the height.
+.TP
+.BI \-\-bridge " WHAT"
+What the screen shows before the theme comes in:
+.B firmware
+for the firmware's logo, which only root may read, a picture's file, or a colour such as
+.BR \(dq#1e1e2e\(dq .
+Black by default.
+.TP
+.BI \-\-language " NAME"
+Another language, such as
+.BR fr ,
+as far as the theme is translated.
+.TP
+.BI \-\-moment " MOMENT"
+What the boot is in the middle of:
+.BR boot ,
+.B prompt
+(the default),
+.BR wrong ,
+.BR checking ,
+.BR messages ,
+.BR update ,
+.B shutdown
+or
+.BR reboot .
+.TP
+.BI \-\-screenshot " FILE"
+Write one picture to this PNG file, without a window.
+.TP
+.BI \-\-at " MS"
+For
+.BR \-\-screenshot :
+milliseconds after the theme began to come in. 3000 by default.
+.SH KEYS
+.TP
+.B F2
+Another size: 1280x800, 1920x1080, 3840x2160.
+.TP
+.B F3
+Another scale: 1, 1.25, 1.5, 2.
+.TP
+.B F5
+Load the theme again.
+.TP
+.B F6
+The next moment.
+.TP
+.B F7
+The entry again, from the picture before the theme.
+.TP
+.B F9
+Caps Lock.
+.TP
+.B F10
+A second keyboard layout.
+.PP
+A passphrase can be typed into the prompt;
+.B wrong
+is refused.
+.SH SEE ALSO
+.BR mlem (1),
+.BR mlem\-theme (5)

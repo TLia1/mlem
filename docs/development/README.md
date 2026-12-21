@@ -8,7 +8,7 @@
 - [Repository layout](#repository-layout)
 - [Build rules](#build-rules)
 
-**M0 to M6 exist so far:** `mlem-sys`, the state machine, the ask files and the bridge frame in `mlem-core`, `mlemd` with the plain look and Plymouth's protocol, the renderer with its sandbox, `mlem-theme`, three themes, `extends` and translations, `mlem-preview`, `mlem bundle` with the keymap, the pictures, the theme and the state of earlier boots, `mlem save`, `mlem import-plymouth`, `mlem try`, progress, the details view, the shutdown and update phases, the units, and `cargo xtask vm`, `test`, `record`, `probe`, `golden`, `size`, `lint` and `deps`, with the test VM's own programs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
+**M0 to M7 exist so far:** `mlem-sys`, the state machine, the ask files and the bridge frame in `mlem-core`, `mlemd` with the plain look and Plymouth's protocol, the renderer with its sandbox, `mlem-theme`, three themes, `extends` and translations, `mlem-preview`, `mlem bundle` with the keymap, the pictures, the theme and the state of earlier boots, `mlem save`, `mlem import-plymouth`, `mlem try`, `mlem doctor`, `mlem log`, `mlem apply` and `mlem theme`, progress, the details view, the shutdown and update phases, the units, the package and its manual pages, and `cargo xtask vm`, `test`, `record`, `probe`, `golden`, `size`, `dist`, `lint` and `deps`, with the test VM's own programs. The users' documents are in [the index](../README.md). The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
 
 [Testing](testing.md) has what is to be tested and how, [Architecture](../design/architecture.md) is the place to start with the code, and the [roadmap](roadmap.md) says what comes in which order.
 
@@ -121,7 +121,8 @@ Comments in the code name the document that explains more, and its section: `(do
 | `cargo xtask probe [QUESTION…] [--gpu DEVICE…]` | M0 | Runs the prototypes that answer [the questions](../design/README.md#what-has-to-be-tried-first) in the VM, each on the graphics cards it is about. On this computer's spare VT, with `--here`, it is not written yet |
 | `cargo xtask golden [--update]` | M3, M4 | Renders the bridge frames and the bundled themes, and compares them with stored images; and Catnip's handoff frames with Mlem's |
 | `cargo xtask size` | M4 | Builds this computer's initramfs without a splash, with Plymouth and with Mlem, as a normal user, and says what each hook adds |
-| `cargo xtask dist [--for DISTRIBUTION]` | M7 | Lays out what the package installs in `target/dist` |
+| `cargo xtask dist` | M7 | Builds what the packages install, with the renderer linked statically, and lays it out in `target/dist/mlem` and `target/dist/mlem-preview`. `packaging/PKGBUILD` runs it |
+| `cargo xtask dist --for DISTRIBUTION` | M8 | The same, for another distribution's packagers |
 
 - `--gpu` chooses the VM's graphics card: `virtio-vga` (the default), `bochs`, `qxl`, `virtio-vga-gl`, or `none`. Each takes over from `simpledrm` differently, which is what the handoff scenarios want to see. The camera cannot see `virtio-vga-gl`, and `none` has nothing to see: the `no-gpu` scenario uses it.
 - Each boot's initramfs gets its own bundle, made by `mlem bundle` from a small root with the scenario's `vconsole.conf` and `locale.conf`, and with the pictures Catnip's branch's `catnipctl handoff` names on the run's ESP, appended to the image as an uncompressed cpio archive. `mkinitcpio` runs only when the hook, the units or `mlemd` have changed.
@@ -153,9 +154,9 @@ mlem/
 │   ├── mlem-theme/         # Slint loader, @mlem interface, @mlem-widgets, options, sequences, pictures
 │   ├── mlem-renderer/      # the sandboxed process that runs a theme
 │   ├── mlem-preview/       # a theme in a desktop window, simulated boots, screenshots
-│   └── mlem-cli/           # the `mlem` command, also `plymouth`; bundle, check, doctor, try, import-plymouth
+│   └── mlem-cli/           # the `mlem` command, also `plymouth`; bundle, check, doctor, log, apply, theme, try, import-plymouth
 ├── themes/                 # bundled themes: default, minimal and rise
-├── packaging/              # units, mkinitcpio hook, dracut module, PKGBUILD, manual pages
+├── packaging/              # units, mkinitcpio hook, dracut module, tmpfiles.d, PKGBUILD, manual pages
 ├── fuzz/                   # fuzz targets, a workspace of its own
 ├── xtask/                  # cargo xtask vm | test | record | lint | deps | probe | golden | size | dist
 ├── tests/
@@ -184,7 +185,7 @@ mlem/
 | `mlem-theme` | `mlem-core`, `slint`, `slint-interpreter`, `image` |
 | `mlem-renderer` | `mlem-theme`, `mlem-sys`, `landlock` |
 | `mlem-preview` | `mlem-theme`, `winit`, `softbuffer`, `clap` |
-| `mlem-cli` | `mlem-core`, `mlem-theme`, `xkbcommon`, `clap` |
+| `mlem-cli` | `mlem-core`, `mlem-theme`, `xkbcommon`, `clap`, `serde_json` for the journal |
 
 ## Build rules
 

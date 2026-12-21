@@ -18,6 +18,7 @@ use mlem_core::plymouth::client::{self, Invocation};
 use mlem_core::plymouth::{self, Answer, Reader};
 use mlem_core::secret::Passphrase;
 use mlem_core::splash::Reply;
+use mlem_sys::Dir;
 use mlem_sys::poller::Poller;
 use mlem_sys::socket::{Listener, Peer};
 
@@ -33,6 +34,8 @@ struct Connection {
     token: u64,
     stream: UnixStream,
     peer: Peer,
+    /// The process's name, from `/proc`, for the log.
+    name: String,
     reader: Reader,
 }
 
@@ -65,7 +68,7 @@ impl Socket {
     /// Takes the connections that wait. Root's are kept, with a token from
     /// `next_token`; anybody else's are closed at once, before a byte is
     /// read (docs/development/milestones.md, M2: on every connection).
-    pub fn accept(&mut self, poller: &Poller, next_token: &mut u64) {
+    pub fn accept(&mut self, poller: &Poller, next_token: &mut u64, proc: &Dir) {
         let Some(listener) = &self.listener else { return };
         loop {
             let (stream, peer) = match listener.accept() {
@@ -104,7 +107,8 @@ impl Socket {
             let number = self.next;
             self.next += 1;
             debug!("plymouth {number}: PID {}", peer.pid);
-            self.connections.push(Connection { number, token, stream, peer, reader: Reader::default() });
+            let name = process_name(proc, peer.pid);
+            self.connections.push(Connection { number, token, stream, peer, name, reader: Reader::default() });
         }
     }
 
@@ -124,7 +128,12 @@ impl Socket {
                 let mut broken = false;
                 while let Some(request) = connection.reader.next_request() {
                     match request {
-                        Ok(request) => events.push(Event::Plymouth { connection: connection.number, request }),
+                        Ok(request) => {
+                            if let Some(what) = handoff(&request) {
+                                info!("plymouth: {what} from PID {} ({})", connection.peer.pid, connection.name);
+                            }
+                            events.push(Event::Plymouth { connection: connection.number, request });
+                        }
                         Err(problem) => {
                             warning!("plymouth {}, PID {}: {problem}", connection.number, connection.peer.pid);
                             broken = true;
@@ -162,7 +171,7 @@ impl Socket {
                 .and_then(|()| connection.stream.write_all(typed)),
         };
         if reply == Reply::Typed {
-            info!("answered through Plymouth's socket, PID {}", connection.peer.pid);
+            info!("plymouth: answered PID {} ({})", connection.peer.pid, connection.name);
         }
         // PID 1 does not wait for the answer to `U`.
         if let Err(e) = result
@@ -177,6 +186,53 @@ impl Socket {
         let connection = self.connections.swap_remove(index);
         let _ = poller.remove(&connection.stream);
     }
+}
+
+/// The requests that `mlem log` tells the boot by (docs/design/robustness.md,
+/// "Logging"): who took the display, who gave it back, who said `quit`, and
+/// who asked through Plymouth. Not PID 1's `U`, one for each unit.
+fn handoff(request: &plymouth::Request) -> Option<String> {
+    use plymouth::Request;
+    Some(match request {
+        Request::Deactivate => "deactivate".to_owned(),
+        Request::Reactivate => "reactivate".to_owned(),
+        Request::Quit { retain: true } => "quit --retain-splash".to_owned(),
+        Request::Quit { retain: false } => "quit".to_owned(),
+        Request::HideSplash => "hide-splash".to_owned(),
+        Request::ShowSplash => "show-splash".to_owned(),
+        Request::ChangeMode(mode) => format!("change-mode {}", mode.name()),
+        // The prompt is the question, never an answer.
+        Request::Password(prompt) => format!("ask-for-password {prompt:?}"),
+        Request::Question(prompt) => format!("ask-question {prompt:?}"),
+        _ => return None,
+    })
+}
+
+/// `/proc/PID/comm`, or `?` for a process that has gone already. The
+/// `plymouth` command is what others run, so for it the name of the one
+/// that ran it follows: "plymouth, run by mrrpd" says who asked.
+fn process_name(proc: &Dir, pid: u32) -> String {
+    let Some(name) = command_name(proc, pid) else { return "?".to_owned() };
+    if !matches!(name.as_str(), "plymouth" | "mlem") {
+        return name;
+    }
+    match parent(proc, pid).and_then(|parent| command_name(proc, parent)) {
+        Some(parent) => format!("{name}, run by {parent}"),
+        None => name,
+    }
+}
+
+fn command_name(proc: &Dir, pid: u32) -> Option<String> {
+    let bytes = proc.read(&format!("{pid}/comm"), 64).ok()?;
+    Some(String::from_utf8_lossy(&bytes).trim().to_owned()).filter(|name| !name.is_empty())
+}
+
+/// The parent's PID, from `/proc/PID/stat`: after the name, which may hold
+/// spaces and parentheses, come the state and then the parent.
+fn parent(proc: &Dir, pid: u32) -> Option<u32> {
+    let bytes = proc.read(&format!("{pid}/stat"), 1024).ok()?;
+    let stat = String::from_utf8_lossy(&bytes);
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// At shutdown: if another `mlemd` listens on Plymouth's socket, it is
@@ -241,5 +297,42 @@ impl client::Io for System {
         let mut out = io::stdout().lock();
         let _ = out.write_all(bytes);
         let _ = out.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(name: &str, processes: &[(u32, &str, u32)]) -> (std::path::PathBuf, Dir) {
+        let path = std::env::temp_dir().join(format!("mlemd-proc-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        for (pid, comm, parent) in processes {
+            let folder = path.join(pid.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("comm"), format!("{comm}\n")).unwrap();
+            std::fs::write(folder.join("stat"), format!("{pid} ({comm}) S {parent} {pid} {pid} 0 -1\n")).unwrap();
+        }
+        let dir = Dir::open(path.to_str().unwrap()).unwrap();
+        (path, dir)
+    }
+
+    #[test]
+    fn who_ran_the_command() {
+        let (path, dir) =
+            proc("ran", &[(1, "systemd", 0), (40, "mrrpd", 1), (41, "plymouth", 40), (42, "plymouth", 1)]);
+        assert_eq!(process_name(&dir, 41), "plymouth, run by mrrpd");
+        assert_eq!(process_name(&dir, 42), "plymouth, run by systemd");
+        assert_eq!(process_name(&dir, 40), "mrrpd");
+        assert_eq!(process_name(&dir, 99), "?");
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn a_name_with_a_parenthesis() {
+        let (path, dir) = proc("paren", &[(7, "sd(x) y", 1), (8, "plymouth", 7)]);
+        assert_eq!(parent(&dir, 7), Some(1));
+        assert_eq!(process_name(&dir, 8), "plymouth, run by sd(x) y");
+        std::fs::remove_dir_all(path).unwrap();
     }
 }
