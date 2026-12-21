@@ -1,6 +1,6 @@
-//! A theme on the disk, and how Slint's compiler gets to it
-//! (docs/design/rendering.md, "Loading a theme"). Mrrp's, without
-//! translations.
+//! A theme on the disk, the themes it extends, and how Slint's compiler gets
+//! to them (docs/design/rendering.md, "Loading a theme"). Mrrp's, with
+//! Catnip's `extends`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -8,11 +8,15 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-use mlem_core::config::theme::{DEFAULT, THEME_FILE, THEMES, ThemeFile};
+use mlem_core::config::theme::{DEFAULT, ENTRY_KEY, MOST_PARENTS, THEME_FILE, THEMES, ThemeFile};
 use mlem_core::config::{Place, Problem, Severity, is_theme_name};
+use mlem_core::locale::Locale;
 use slint_interpreter::{Compiler, ComponentDefinition, Diagnostic, DiagnosticLevel};
+
+use crate::words::{self, Words};
 
 /// What `import ... from "@mlem"` and `"@mlem-widgets"` find.
 const INTERFACE: &str = include_str!("../ui/mlem.slint");
@@ -48,15 +52,38 @@ const NOT_DRAWN: [(&str, &str); 9] = [
 ];
 const TRANSFORM: &str = "position, size, colour, opacity or a Path";
 
-/// A theme before anything of it runs.
+/// A theme before anything of it runs: its folder, those of the themes it
+/// extends, and what their `theme.toml` files say together
+/// (docs/design/themes.md, "A theme on top of another").
 #[derive(Debug, Clone)]
 pub struct Source {
     /// What it is called in `mlem.toml`.
     name: String,
-    folder: PathBuf,
+    /// Its own first, then the theme it extends, and so on.
+    layers: Vec<Layer>,
     file: ThemeFile,
-    /// What is wrong with `theme.toml`.
+    /// What is wrong with `theme.toml` and the others.
     problems: Vec<Problem>,
+    /// Why it cannot be used at all: a theme it extends is missing, or the
+    /// chain goes round.
+    unusable: Option<Problem>,
+    /// The language of all that it says. Without one, nothing is translated.
+    words: Rc<Words>,
+}
+
+/// One theme of a chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layer {
+    /// The name `extends` gives it.
+    pub name: String,
+    /// [`BUILT_IN_FOLDER`] for the theme that is built in.
+    pub folder: PathBuf,
+}
+
+impl Layer {
+    pub fn is_built_in(&self) -> bool {
+        self.folder == Path::new(BUILT_IN_FOLDER)
+    }
 }
 
 impl Source {
@@ -64,7 +91,8 @@ impl Source {
     pub fn built_in() -> Self {
         let folder = PathBuf::from(BUILT_IN_FOLDER);
         let (file, problems) = ThemeFile::read(&folder.join(THEME_FILE), BUILT_IN_FILE);
-        Self { name: DEFAULT.to_owned(), folder, file, problems }
+        let layers = vec![Layer { name: DEFAULT.to_owned(), folder }];
+        Self { name: DEFAULT.to_owned(), layers, file, problems, unusable: None, words: Rc::default() }
     }
 
     /// The details view, as Mlem draws it for every theme but those that
@@ -75,20 +103,29 @@ impl Source {
             entry_transition: mlem_core::config::theme::Transition::Fade(0),
             ..ThemeFile::default()
         };
-        Self { name: DETAILS_NAME.to_owned(), folder: PathBuf::from(BUILT_IN_FOLDER), file, problems: Vec::new() }
+        let layers = vec![Layer { name: DETAILS_NAME.to_owned(), folder: PathBuf::from(BUILT_IN_FOLDER) }];
+        let words = Rc::default();
+        Self { name: DETAILS_NAME.to_owned(), layers, file, problems: Vec::new(), unusable: None, words }
     }
 
     /// The theme of this name. Without a folder, the default one is the one
     /// that is built in.
     pub fn find(name: &str) -> Result<Self, String> {
+        Self::find_among(name, &installed_places())
+    }
+
+    /// The theme of this name in one of `places`, the first that has it.
+    pub fn find_among(name: &str, places: &[PathBuf]) -> Result<Self, String> {
         if !is_theme_name(name) {
             return Err(format!("{name:?} cannot be the name of a theme"));
         }
-        let folder = THEMES.iter().map(|themes| Path::new(themes).join(name)).find(|folder| folder.is_dir());
-        match folder {
-            Some(folder) => Ok(Self::at(&folder).named(name)),
+        match places.iter().map(|place| place.join(name)).find(|folder| folder.is_dir()) {
+            Some(folder) => Ok(Self::at_among(&folder, places).named(name)),
             None if name == DEFAULT => Ok(Self::built_in()),
-            None => Err(format!("there is no theme called {name} in {}", THEMES.join(" or "))),
+            None => {
+                let places: Vec<String> = places.iter().map(|place| place.display().to_string()).collect();
+                Err(format!("there is no theme called {name} in {}", places.join(" or ")))
+            }
         }
     }
 
@@ -102,17 +139,105 @@ impl Source {
         if folder.is_dir() { Ok(Self::at(&folder)) } else { Err(format!("{text} is no folder")) }
     }
 
-    /// The theme in this folder.
+    /// The theme in this folder. The themes it extends are looked for beside
+    /// it, then where themes are installed.
     pub fn at(folder: &Path) -> Self {
-        let (file, problems) = ThemeFile::load(folder);
+        Self::at_among(folder, &installed_places())
+    }
+
+    /// The same, with the themes it extends beside it or in `places`, in
+    /// that order; in the order of `places` if it is in one of them.
+    pub fn at_among(folder: &Path, places: &[PathBuf]) -> Self {
         let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
-        Self { name, folder: folder.to_owned(), file, problems }
+        let mut places = places.to_vec();
+        if let Some(beside) = folder.parent().filter(|beside| !places.iter().any(|place| place == beside)) {
+            places.insert(0, beside.to_owned());
+        }
+        let mut layers = vec![Layer { name: name.clone(), folder: folder.to_owned() }];
+        let mut texts = Vec::new();
+        let mut problems = Vec::new();
+        let mut unusable = None;
+        loop {
+            let layer = layers.last().expect("there is one");
+            let file = layer.folder.join(THEME_FILE);
+            let text = if layer.is_built_in() {
+                BUILT_IN_FILE.to_owned()
+            } else {
+                match fs::read_to_string(&file) {
+                    Ok(text) => text,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+                    Err(e) => {
+                        problems.push(Problem {
+                            file: file.clone(),
+                            place: None,
+                            severity: Severity::Error,
+                            message: e.to_string(),
+                        });
+                        String::new()
+                    }
+                }
+            };
+            let parent = ThemeFile::read(&file, &text).0.extends;
+            texts.push((file.clone(), text));
+            let Some(parent) = parent else { break };
+            let wrong =
+                |message: String| Some(Problem { file: file.clone(), place: None, severity: Severity::Error, message });
+            if !is_theme_name(&parent) {
+                unusable = wrong(format!("theme.extends: {parent:?} cannot be the name of a theme"));
+                break;
+            }
+            if layers.iter().any(|layer| layer.name == parent) {
+                let names: Vec<&str> = layers.iter().map(|layer| layer.name.as_str()).collect();
+                unusable =
+                    wrong(format!("theme.extends: {parent:?} makes a loop ({} -> {parent})", names.join(" -> ")));
+                break;
+            }
+            if layers.len() > MOST_PARENTS {
+                unusable = wrong(format!("theme.extends: more than {MOST_PARENTS} themes deep"));
+                break;
+            }
+            let folder = places.iter().map(|place| place.join(&parent)).find(|folder| folder.is_dir());
+            let folder = match folder {
+                Some(folder) => folder,
+                None if parent == DEFAULT => PathBuf::from(BUILT_IN_FOLDER),
+                None => {
+                    let places: Vec<String> = places.iter().map(|place| place.display().to_string()).collect();
+                    unusable = wrong(format!("theme.extends: there is no theme {parent:?} in {}", places.join(" or ")));
+                    break;
+                }
+            };
+            layers.push(Layer { name: parent, folder });
+        }
+        let (file, read) = ThemeFile::layered(&texts);
+        problems.extend(read);
+        Self { name, layers, file, problems, unusable, words: Rc::default() }
+    }
+
+    /// The same theme in another language, as far as there are translations:
+    /// its own, those of the themes it extends, then Mlem's.
+    pub fn speaking(mut self, locale: &Locale) -> Self {
+        self.words = Rc::new(Words::find(locale, &self.own_folders()));
+        self
+    }
+
+    /// The translations that it has, and Mlem's own.
+    pub fn words(&self) -> Rc<Words> {
+        self.words.clone()
+    }
+
+    /// Its folder and those of the themes it extends, but not the one that
+    /// is built in.
+    pub fn own_folders(&self) -> Vec<PathBuf> {
+        self.layers.iter().filter(|layer| !layer.is_built_in()).map(|layer| layer.folder.clone()).collect()
     }
 
     /// The same, under another name: the renderer unpacks every theme into
     /// a folder of the same name.
     pub fn named(mut self, name: &str) -> Self {
         name.clone_into(&mut self.name);
+        if let Some(own) = self.layers.first_mut() {
+            name.clone_into(&mut own.name);
+        }
         self
     }
 
@@ -122,44 +247,68 @@ impl Source {
 
     /// None if it is the one that is built in.
     pub fn folder(&self) -> Option<&Path> {
-        (!self.is_built_in()).then_some(&self.folder)
+        (!self.is_built_in()).then_some(&self.layers[0].folder)
+    }
+
+    /// Its own folder, then those of the themes it extends.
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
     }
 
     pub fn file(&self) -> &ThemeFile {
         &self.file
     }
 
-    /// What is wrong with its `theme.toml`.
-    pub fn problems(&self) -> &[Problem] {
-        &self.problems
+    /// What is wrong with its `theme.toml`, and those of the themes it
+    /// extends, and why it cannot be used if it cannot.
+    pub fn problems(&self) -> Vec<Problem> {
+        self.unusable.iter().chain(&self.problems).cloned().collect()
+    }
+
+    /// Why it cannot be used at all, if it cannot.
+    pub fn unusable(&self) -> Option<&Problem> {
+        self.unusable.as_ref()
     }
 
     pub fn is_built_in(&self) -> bool {
-        self.folder == Path::new(BUILT_IN_FOLDER)
+        self.layers[0].is_built_in()
     }
 
     /// The file that it begins with.
     pub fn entry(&self) -> PathBuf {
-        self.path(&self.file.entry)
+        self.path_in(self.file.layer_of(ENTRY_KEY), &self.file.entry)
     }
 
-    /// A file that the theme names.
+    /// A file of its own folder.
     pub fn path(&self, name: &str) -> PathBuf {
-        self.folder.join(name)
+        self.path_in(0, name)
     }
 
-    /// Reads one of its files. The built-in theme has none besides its own two.
-    pub(crate) fn read(&self, name: &str) -> io::Result<Vec<u8>> {
-        if self.is_built_in() {
+    /// A file in the folder of one of its layers. The furthest if there is
+    /// no such layer.
+    pub fn path_in(&self, layer: usize, name: &str) -> PathBuf {
+        let layer = &self.layers[layer.min(self.layers.len() - 1)];
+        layer.folder.join(name)
+    }
+
+    /// Reads a file of one of its layers. The built-in theme has none
+    /// besides its own two.
+    pub(crate) fn read(&self, layer: usize, name: &str) -> io::Result<Vec<u8>> {
+        let path = self.path_in(layer, name);
+        if path.starts_with(BUILT_IN_FOLDER) {
             return Err(io::Error::new(io::ErrorKind::NotFound, "the built-in theme has no files"));
         }
-        fs::read(self.path(name))
+        fs::read(path)
     }
 
-    /// The files of one of its folders, by their paths in the theme, sorted.
-    pub(crate) fn list(&self, folder: &str) -> Vec<String> {
-        let Some(root) = self.folder() else { return Vec::new() };
-        let entries = fs::read_dir(if folder.is_empty() { root.to_owned() } else { root.join(folder) });
+    /// The files of one of the folders of a layer, by their paths in it,
+    /// sorted.
+    pub(crate) fn list(&self, layer: usize, folder: &str) -> Vec<String> {
+        let root = self.path_in(layer, "");
+        if root.starts_with(BUILT_IN_FOLDER) {
+            return Vec::new();
+        }
+        let entries = fs::read_dir(if folder.is_empty() { root } else { root.join(folder) });
         let mut names: Vec<String> = entries
             .into_iter()
             .flatten()
@@ -175,17 +324,26 @@ impl Source {
     /// Compiles it. Returns what the compiler has to say: without an error,
     /// those are warnings.
     pub(crate) fn compile(&self) -> Result<(ComponentDefinition, Vec<Problem>), Vec<Problem>> {
-        let entry = &self.file.entry;
-        let broken =
-            |message: String| vec![Problem { file: self.path(entry), place: None, severity: Severity::Error, message }];
-        if entry.contains(['"', '\\', '\n']) {
-            return Err(broken("no theme can be in a file with such a name".to_owned()));
+        if let Some(unusable) = &self.unusable {
+            return Err(self.problems().into_iter().filter(|problem| problem == unusable).collect());
         }
+        let entry = self.entry();
+        let broken =
+            |message: String| vec![Problem { file: entry.clone(), place: None, severity: Severity::Error, message }];
+        let Some(entry_text) = entry.to_str().filter(|text| !text.contains(['"', '\\', '\n'])) else {
+            return Err(broken("no theme can be in a file with such a name".to_owned()));
+        };
         let mut compiler = Compiler::new();
         compiler.set_edition(self.file.edition);
         let ours = |name: &str| Path::new(BUILT_IN_FOLDER).join(name);
         let libraries = [("mlem", "mlem.slint"), ("mlem-widgets", "widgets.slint")];
-        compiler.set_library_paths(HashMap::from(libraries.map(|(name, file)| (name.to_owned(), ours(file)))));
+        let mut libraries = HashMap::from(libraries.map(|(name, file)| (name.to_owned(), ours(file))));
+        // `@rise/rise.slint` is a file of `rise`, which this theme extends.
+        for layer in &self.layers[1..] {
+            libraries.entry(layer.name.clone()).or_insert_with(|| layer.folder.clone());
+        }
+        compiler.set_library_paths(libraries);
+        let words = self.words();
         compiler.set_file_loader(move |path| {
             let text = match built_in_file(path) {
                 Some(text) if path.starts_with(BUILT_IN_FOLDER) => Some(Ok(text.to_owned())),
@@ -198,15 +356,16 @@ impl Source {
                 },
                 _ => None,
             };
-            Box::pin(std::future::ready(text))
+            Box::pin(std::future::ready(text.map(|text| text.map(|text| words.in_source(&text)))))
         });
         // The theme's own component is the root: a wrapper that inherits from
         // it would hide its options (docs/development/milestones.md, M4).
-        let root = format!("export {{ {COMPONENT} }} from \"{entry}\";\nexport {{ Mlem }} from \"@mlem\";\n");
+        let root = format!("export {{ {COMPONENT} }} from \"{entry_text}\";\nexport {{ Mlem }} from \"@mlem\";\n");
         let root_file = self.path("mlem-root.slint");
         let result = at_once(compiler.build_from_source(root, root_file.clone()))
             .ok_or_else(|| broken("the compiler waits for something".to_owned()))?;
         let mut problems: Vec<Problem> = result.diagnostics().filter_map(|d| self.problem(&d, &root_file)).collect();
+        problems.extend_from_slice(self.words.problems());
         // The first one is why there are others.
         if problems.iter().any(|problem| problem.severity == Severity::Error) {
             problems.sort_by_key(|problem| problem.severity != Severity::Error);
@@ -230,14 +389,15 @@ impl Source {
                 Some(Problem { file: file.to_owned(), place: Some(Place { line, column }), severity, message })
             }
             // It only says that the theme has no such file or component.
-            _ => Some(Problem { file: self.path(&self.file.entry), place: None, severity, message }),
+            _ => Some(Problem { file: self.entry(), place: None, severity, message }),
         }
     }
 
-    /// Every `.slint` file in its folder.
+    /// Every `.slint` file in its folder, and in those of the themes it
+    /// extends.
     pub fn slint_files(&self) -> Vec<PathBuf> {
         let mut found = Vec::new();
-        let mut folders: Vec<PathBuf> = self.folder().map(Path::to_owned).into_iter().collect();
+        let mut folders = self.own_folders();
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
                 // Links are not followed, so this ends.
@@ -256,7 +416,8 @@ impl Source {
 
     /// What will not look as it should: Slint says nothing about it.
     pub fn limits(&self) -> Vec<Problem> {
-        let mut problems = Vec::new();
+        let mut problems: Vec<Problem> =
+            self.own_folders().iter().flat_map(|folder| words::problems_in(folder)).collect();
         for file in self.slint_files() {
             let text = fs::read_to_string(&file).unwrap_or_default();
             problems.extend(not_drawn(&text).map(|(place, name, instead)| Problem {
@@ -268,6 +429,11 @@ impl Source {
         }
         problems
     }
+}
+
+/// Where themes are installed, as paths.
+fn installed_places() -> Vec<PathBuf> {
+    THEMES.iter().map(PathBuf::from).collect()
 }
 
 /// Every theme that is installed, by name.

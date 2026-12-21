@@ -14,8 +14,10 @@ use crate::dir::{Access, Dir};
 
 // linux/vt.h and linux/kd.h. They have had these values since the beginning.
 const VT_SETMODE: c_ulong = 0x5602;
+const VT_GETSTATE: c_ulong = 0x5603;
 const VT_RELDISP: c_ulong = 0x5605;
 const VT_ACTIVATE: c_ulong = 0x5606;
+const VT_WAITACTIVE: c_ulong = 0x5607;
 const KDSETMODE: c_ulong = 0x4B3A;
 const KDGETMODE: c_ulong = 0x4B3B;
 
@@ -33,6 +35,15 @@ struct VtMode {
     relsig: i16,
     acqsig: i16,
     frsig: i16,
+}
+
+/// `struct vt_stat`.
+#[repr(C)]
+#[derive(Default)]
+struct VtStat {
+    v_active: u16,
+    v_signal: u16,
+    v_state: u16,
 }
 
 /// What a VT shows.
@@ -65,6 +76,25 @@ impl Vt {
     /// Opens `ttyN` under `/dev`, without making it the controlling terminal.
     pub fn open(dev: &Dir, number: u32) -> io::Result<Self> {
         Ok(Self { file: dev.file(&format!("tty{number}"), Access::ReadWrite)?, number })
+    }
+
+    /// The first VT from `from` to 15 that nobody has open, and the one in
+    /// front, from `/dev/tty0` (`mlem try`). The kernel tells only of the
+    /// first 15.
+    pub fn free(dev: &Dir, from: u32) -> io::Result<(u32, u32)> {
+        let console = dev.file("tty0", Access::ReadWrite)?;
+        let mut stat = VtStat::default();
+        // SAFETY: VT_GETSTATE writes one `struct vt_stat`, whose layout `VtStat` has.
+        crate::check(unsafe { libc::ioctl(console.as_raw_fd(), VT_GETSTATE, &raw mut stat) })?;
+        let free = (from.max(1)..16).find(|&number| stat.v_state & (1 << number) == 0);
+        let free = free.ok_or_else(|| io::Error::other(format!("every VT from {from} to 15 is in use")))?;
+        Ok((free, u32::from(stat.v_active)))
+    }
+
+    /// Waits until this VT is in front.
+    pub fn wait_active(&self) -> io::Result<()> {
+        let number = c_int::try_from(self.number).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        self.integer_ioctl(VT_WAITACTIVE, number)
     }
 
     /// The N of `/dev/ttyN`.

@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use mlem_core::config::{Loose, Problem, Severity};
+use mlem_core::locale::Locale;
 use mlem_theme::{Fonts, Monitor, Source, Theme, Windows};
 
 use boot::{Moment, Play};
@@ -46,6 +47,9 @@ struct Arguments {
     /// theme's handoff picture, or a colour such as "#1e1e2e"
     #[arg(long, value_name = "WHAT", default_value = "#000000", value_parser = Bridge::parse)]
     bridge: Bridge,
+    /// Show it in another language, such as fr, as far as it is translated
+    #[arg(long, value_name = "NAME")]
+    language: Option<String>,
     /// What the boot is in the middle of
     #[arg(long, value_enum, default_value_t = Moment::Prompt)]
     moment: Moment,
@@ -128,7 +132,8 @@ fn run(arguments: Arguments) -> Result<bool, String> {
     let scale = arguments.scale.unwrap_or_else(|| catnip_scale(height));
     let monitor = Monitor { width, height, scale, primary: true };
     let options: BTreeMap<String, Loose> = arguments.options.into_iter().collect();
-    let stage = Stage::new(windows.clone(), arguments.theme, options, arguments.bridge, monitor);
+    let language = arguments.language.as_deref().map(Locale::from_name).unwrap_or_default();
+    let stage = Stage::new(windows.clone(), arguments.theme, language, options, arguments.bridge, monitor);
     let play = Play::new(arguments.moment);
     match &arguments.screenshot {
         Some(file) => screenshot(stage, &play, &windows, Duration::from_millis(arguments.at), file),

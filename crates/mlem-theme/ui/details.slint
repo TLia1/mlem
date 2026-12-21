@@ -10,19 +10,15 @@ import { Details, PromptCard, Style } from "@mlem-widgets";
 
 export component Splash inherits Window {
     in property <color> details-background: #0c0c14;
-    in property <color> details-text: #e2e2ea;
-    in property <color> details-accent: #89b4fa;
+    // Bound, not copied in `init`, which runs before the options are set.
+    in-out property <color> details-text <=> Style.ink;
+    in-out property <color> details-accent <=> Style.accent;
 
     background: root.details-background;
 
     property <length> gap: 32px;
     property <bool> asking: Mlem.prompt.kind != PromptKind.none;
     property <length> card-room: root.asking ? card.preferred-height + 2 * root.gap : 0;
-
-    init => {
-        Style.accent = root.details-accent;
-        Style.ink = root.details-text;
-    }
 
     Details {
         width: root.width;

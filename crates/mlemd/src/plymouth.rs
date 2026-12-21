@@ -44,10 +44,11 @@ pub struct Socket {
 }
 
 impl Socket {
-    /// Listens on Plymouth's socket. If Plymouth itself is there, Mlem goes
-    /// on without: it still draws and answers systemd's requests.
-    pub fn listen() -> Self {
-        let listener = match Listener::bind_abstract(plymouth::SOCKET) {
+    /// Listens on Plymouth's socket, or on `mlemd --try`'s: `name`. If
+    /// Plymouth itself is there, Mlem goes on without: it still draws and
+    /// answers systemd's requests.
+    pub fn listen(name: &[u8]) -> Self {
+        let listener = match Listener::bind_abstract(name) {
             Ok(listener) => Some(listener),
             Err(e) => {
                 warning!("cannot listen on Plymouth's socket: {e}");

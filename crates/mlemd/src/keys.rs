@@ -41,6 +41,8 @@ pub enum Press {
     CtrlAltDelete,
     /// Alt+SysRq and a key: the kernel's function for it, such as `b`.
     SysRq(char),
+    /// Ctrl+Alt+Backspace, which ends `mlem try`.
+    End,
 }
 
 /// What the bundle gives for the keyboard.
@@ -64,6 +66,8 @@ pub struct Keys {
     /// Kernel numbers of the Alt keys that are down, and SysRq.
     alts: Vec<u16>,
     sysrq: bool,
+    /// Ctrl+Alt+Backspace is [`Press::End`] (`mlem try`).
+    ends: bool,
 }
 
 impl std::fmt::Debug for Keys {
@@ -131,7 +135,13 @@ impl Keys {
             repeating: None,
             alts: Vec::new(),
             sysrq: false,
+            ends: false,
         }
+    }
+
+    /// For `mlem try`: Ctrl+Alt+Backspace ends it.
+    pub fn end_with_ctrl_alt_backspace(&mut self) {
+        self.ends = true;
     }
 
     /// The rate of the keyboards, as the kernel has it.
@@ -166,6 +176,14 @@ impl Keys {
         if (first..first + 12).contains(&symbol.raw()) {
             self.repeating = None;
             return Press::SwitchVt(symbol.raw() - first + 1);
+        }
+        // With `terminate:ctrl_alt_bksp`, which systemd's kbd-model-map gives
+        // the console's `us`, the key itself takes Ctrl and Alt: it is
+        // Terminate_Server, and they count as used.
+        let terminates = symbol == Keysym::Terminate_Server || (symbol == Keysym::BackSpace && ctrl && alt);
+        if self.ends && terminates {
+            self.repeating = None;
+            return Press::End;
         }
         if matches!(symbol, Keysym::Delete | Keysym::KP_Delete) && ctrl && alt {
             self.repeating = None;
@@ -395,8 +413,19 @@ mod tests {
         keys.press(LEFT_ALT, MS(0));
         assert_eq!(keys.press(F2, MS(0)), Press::SwitchVt(2));
         assert_eq!(keys.press(DELETE, MS(0)), Press::CtrlAltDelete);
+        assert_ne!(keys.press(BACKSPACE, MS(0)), Press::End, "only mlem try ends");
+        keys.end_with_ctrl_alt_backspace();
+        assert_eq!(keys.press(BACKSPACE, MS(0)), Press::End);
         keys.release_all();
-        assert_eq!(tap(&mut keys, &[Q]), [text("q")]);
+        assert_eq!(tap(&mut keys, &[Q, BACKSPACE]), [text("q"), Press::Edit(Edit::Erase)]);
+
+        // As systemd's kbd-model-map makes the console's `us`.
+        let mut terminating = self::keys("us", "", "terminate:ctrl_alt_bksp");
+        terminating.end_with_ctrl_alt_backspace();
+        assert_eq!(tap(&mut terminating, &[BACKSPACE]), [Press::Edit(Edit::Erase)]);
+        terminating.press(CTRL, MS(0));
+        terminating.press(LEFT_ALT, MS(0));
+        assert_eq!(terminating.press(BACKSPACE, MS(0)), Press::End);
     }
 
     #[test]

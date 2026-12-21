@@ -19,6 +19,7 @@ mlem-core.workspace = true
 mlem-theme.workspace = true
 toml.workspace = true
 xkbcommon.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

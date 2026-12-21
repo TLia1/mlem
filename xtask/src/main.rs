@@ -105,8 +105,9 @@ struct VmArgs {
     /// More for the kernel's command line, such as `systemd.log_level=debug`.
     #[arg(long, value_name = "ARGUMENTS")]
     append: Option<String>,
-    /// The theme: a folder of `themes`, `default` (built into the
-    /// renderer), or `plain` for no renderer at all.
+    /// The theme: a folder of `themes`, a two-step theme of this
+    /// computer's Plymouth (converted by `mlem import-plymouth`), `default`
+    /// (built into the renderer), or `plain` for no renderer at all.
     #[arg(long, value_name = "NAME", default_value = "default")]
     theme: String,
 }
@@ -126,7 +127,8 @@ struct TestArgs {
     /// The graphics card, for all but no-gpu.
     #[arg(long, value_enum, default_value_t = Gpu::VirtioVga)]
     gpu: Gpu,
-    /// The themes to run them with, each in turn [default: default].
+    /// The themes to run them with, each in turn, as `vm --theme`
+    /// [default: default].
     #[arg(long, value_name = "NAME")]
     theme: Vec<String>,
     /// The scenarios to run [default: all].

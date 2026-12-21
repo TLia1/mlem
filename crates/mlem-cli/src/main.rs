@@ -3,16 +3,18 @@
 //! `mlem bundle`; M2 adds the settings, `mlem check`, `mlem quit`,
 //! `mlem wait` and the `plymouth` name; M3 the bridge frame's pictures in
 //! the bundle and `mlem doctor`; M5 `mlem save`, and the state of earlier
-//! boots in the bundle.
+//! boots in the bundle; M6 `mlem import-plymouth`.
 
 #![forbid(unsafe_code)]
 
 mod bundle;
 mod doctor;
 mod handoff;
+mod import;
 mod plymouth;
 mod save;
 mod settings;
+mod trying;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -78,6 +80,30 @@ enum Command {
         #[arg(long, default_value = save::STATE)]
         state: PathBuf,
     },
+    /// Convert a theme of Plymouth's two-step plugin into one of Mlem's: its
+    /// colours, pictures, animations, progress bar and password dialog. What
+    /// cannot be converted is said.
+    ImportPlymouth {
+        /// The theme's name in /usr/share/plymouth/themes, its folder, or
+        /// its .plymouth file.
+        theme: String,
+        /// The folder to write the new theme into, instead of
+        /// /etc/mlem/themes/NAME.
+        #[arg(long)]
+        to: Option<PathBuf>,
+        /// Replace a theme that is there already.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Run mlemd with a theme on a VT that nobody uses, and play a boot to it:
+    /// units, a disk's passphrase ("wrong" is refused, anything else opens
+    /// it), and the end, where the VT that was in front comes back.
+    /// Ctrl+Alt+Backspace ends it at once. Root's to run.
+    Try {
+        /// The name of an installed theme, or a theme's folder [default: the
+        /// one mlem.toml names]
+        theme: Option<String>,
+    },
     /// Check what keeps the boot's picture whole and Mlem's place in it:
     /// the kernel's command line, its configuration, the UKIs on the ESP,
     /// and what Catnip and the firmware left this boot.
@@ -104,6 +130,8 @@ fn main() -> ExitCode {
         Command::Wait => plymouth::wait(),
         Command::Doctor { esp } => doctor::run(esp.as_deref()),
         Command::Save { boot, state } => save::run(&boot, &state),
+        Command::ImportPlymouth { theme, to, force } => import::run(&theme, to, force),
+        Command::Try { theme } => trying::run(theme.as_deref()),
         Command::Bundle { root, out, catnipctl, esp } => {
             let made = bundle::make(&root, &bundle::Catnip { catnipctl, esp });
             for note in &made.notes {

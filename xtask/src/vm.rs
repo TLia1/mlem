@@ -9,6 +9,7 @@
 //! write to. The disk and the initramfs are shared by all runs.
 
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::IsTerminal;
 use std::os::unix::fs::symlink;
@@ -20,6 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use mlem_core::plain::{ERROR, Rgb, TEXT, WARNING};
 use mlem_vm_camera::{Camera, Qmp};
 
 use crate::cpio::Cpio;
@@ -91,8 +93,8 @@ pub struct Vm {
     /// `mlem bundle` asks Catnip's `catnipctl` for its handoff pictures, as
     /// a package's hook does. Without, the bundle has none.
     pub catnip_pictures: bool,
-    /// `splash.theme`: a folder of the repository's `themes`, `default`, or
-    /// `plain`.
+    /// `splash.theme`: a folder of the repository's `themes`, a two-step
+    /// theme of this computer's Plymouth, `default`, or `plain`.
     pub theme: String,
     /// Disks of setup::MORE_DISKS, by name, beside the root's. The real
     /// root opens them from the scenario's crypttab
@@ -266,6 +268,8 @@ impl Vm {
             fs::copy(mlem_programs()?.join(program), dir.join("share/mlem").join(program))?;
         }
         fs::copy(static_programs()?.join("mlem-renderer"), dir.join("share/mlem/mlem-renderer"))?;
+        // The repository's themes, for `mlem try` (the `try` scenario).
+        copy_tree(&root().join("themes"), &dir.join("share/themes"))?;
         let (code, vars) = ovmf()?;
         fs::copy(&vars, dir.join("vars.fd")).with_context(|| format!("copying {}", vars.display()))?;
 
@@ -514,10 +518,27 @@ pub fn mlem_programs() -> Result<PathBuf> {
     Ok(target_dir().join("release"))
 }
 
+/// Where this computer's Plymouth keeps its themes.
+const PLYMOUTH_THEMES: &str = "/usr/share/plymouth/themes";
+
+/// The repository's themes, and the VM's own.
+fn theme_folders() -> [PathBuf; 2] {
+    [root().join("themes"), root().join("tests/vm/themes")]
+}
+
+/// Whether `--theme` names a Plymouth theme of this computer's, which the
+/// run converts.
+pub fn is_converted(theme: &str) -> bool {
+    !matches!(theme, "default" | "plain")
+        && !theme_folders().iter().any(|themes| themes.join(theme).is_dir())
+        && Path::new(PLYMOUTH_THEMES).join(theme).is_dir()
+}
+
 /// The initramfs with this run's bundle after it, as one more cpio archive:
 /// what a package's hook puts in with `mlem bundle`, from the VM's
 /// `/etc`, or with this `vconsole.conf`, and with `theme`, from the
-/// repository's `themes` as if a package had installed them.
+/// repository's `themes` as if a package had installed them, or from this
+/// computer's Plymouth themes as if its user had converted it.
 fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>, esp: Option<&Path>, theme: &str) -> Result<PathBuf> {
     let etc = root().join("tests/vm/etc");
     let settings = dir.join("bundle-root");
@@ -532,14 +553,35 @@ fn with_bundle(image: &Path, dir: &Path, vconsole: Option<&str>, esp: Option<&Pa
     fs::write(settings.join("etc/vconsole.conf"), vconsole)?;
     fs::copy(etc.join("locale.conf"), settings.join("etc/locale.conf"))?;
     fs::create_dir_all(settings.join("etc/mlem"))?;
-    fs::write(settings.join("etc/mlem/mlem.toml"), format!("[splash]\ntheme = {theme:?}\n"))?;
+    let mut mlem_toml = format!("[splash]\ntheme = {theme:?}\n");
     // The repository's themes, and the VM's own broken one.
-    let found =
-        [root().join("themes"), root().join("tests/vm/themes")].into_iter().find(|themes| themes.join(theme).is_dir());
+    let found = theme_folders().into_iter().find(|themes| themes.join(theme).is_dir());
     if let Some(themes) = found {
         fs::create_dir_all(settings.join("usr/share/mlem/themes"))?;
         copy_tree(&themes.join(theme), &settings.join("usr/share/mlem/themes").join(theme))?;
+    } else if is_converted(theme) {
+        // A Plymouth theme of this computer's, converted as its user would
+        // (docs/design/themes.md, "Porting a Plymouth theme").
+        let to = settings.join("etc/mlem/themes").join(theme);
+        let said = Command::new(mlem_programs()?.join("mlem"))
+            .arg("import-plymouth")
+            .arg(theme)
+            .arg("--to")
+            .arg(&to)
+            .output()
+            .context("starting mlem import-plymouth")?;
+        fs::write(dir.join("import.log"), [&said.stdout[..], &said.stderr[..]].concat())?;
+        if !said.status.success() {
+            bail!("mlem import-plymouth {theme} failed: {}", String::from_utf8_lossy(&said.stderr).trim());
+        }
+        // The scenarios find texts by the plain look's colours, which the
+        // repository's themes use: this one is told to as well.
+        mlem_toml.push_str("\n[theme_options]\n");
+        for (option, Rgb(red, green, blue)) in [("text", TEXT), ("alarm", ERROR), ("warning", WARNING)] {
+            writeln!(mlem_toml, "{option} = \"#{red:02x}{green:02x}{blue:02x}\"").unwrap();
+        }
     }
+    fs::write(settings.join("etc/mlem/mlem.toml"), mlem_toml)?;
     let out = dir.join("bundle");
     let mut cmd = Command::new(mlem_programs()?.join("mlem"));
     cmd.arg("bundle").arg("--root").arg(&settings).arg("--out").arg(&out);

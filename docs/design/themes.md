@@ -56,7 +56,7 @@ entry = "fade 400ms"          # or "own": the theme starts from the bridge frame
 farewell = "none"             # what it plays before a display manager takes over
 ```
 
-Only what `theme.toml` names, the `.slint` files and what they import go into the bundle. A file the theme uses without naming it is found by `mlem check`, which compiles the theme as the renderer would.
+Every file of the folder goes into the bundle, but hidden ones and `preview.png`, with those of the themes it extends: 16 MB at most, all of them together. `mlem bundle` compiles the theme as the renderer will, and leaves out one that does not compile.
 
 ## The @mlem interface
 
@@ -143,7 +143,16 @@ What M5 built. `plymouth change-mode` sets the phase: `--updates`, `--system-upg
 | `Details` | The log, as Esc shows it |
 | `CapsLockHint`, `LayoutBadge` | The two warnings that save most passphrases |
 
-The parts take their colours and sizes from the global `Style`: `accent`, `ink`, `dim`, `alarm`, `warning`, `field`, `radius`, `title-size` and `body-size`. A theme sets them once, in its `init`. Parts with a colour of their own call it `ink`, since `color` and `background` are names that Slint's own elements already use.
+The parts take their colours and sizes from the global `Style`: `accent`, `ink`, `dim`, `alarm`, `warning`, `field`, `radius`, `title-size` and `body-size`. A theme sets its own in `init`, and binds an option to one with `<=>`:
+
+```slint
+export component Splash inherits Window {
+    in-out property <color> accent <=> Style.accent;   // the option `accent`
+    init => { Style.dim = #9a9ab4; }                      // no option: set once
+}
+```
+
+`init` runs before the options are set, so an option copied in `init` would always be its default. The binding has to be `in-out`: Slint does not link an `in` property. Parts with a colour of their own call it `ink`, since `color` and `background` are names that Slint's own elements already use.
 
 `themes/` has three, which `mlem bundle` packs like any other:
 
@@ -152,6 +161,24 @@ The parts take their colours and sizes from the global `Style`: `accent`, `ink`,
 | `default` | A spinner or a ring of progress in the middle, the prompt card below; built into the renderer as well | The fade |
 | `minimal` | A colour, a line of progress along the bottom, a field in the middle | The fade |
 | `rise` | The bridge frame's picture rises, and a pulse appears below it | Its own, from the bridge frame |
+
+## A theme on top of another
+
+`extends = "NAME"` in `[theme]` takes everything that `theme.toml` does not set from that theme, with Catnip's rules:
+
+- The themes are read from the furthest to the nearest, key by key and table by table. A list, such as `[fonts] files`, is replaced whole.
+- At most 8 themes above the first. A loop, a theme that is not there, or a name that cannot be one makes the theme unusable: `mlem bundle` says why, and the default theme is shown.
+- A file named in a layer is in that layer's folder: `mark = "mine.png"` in the nearest theme's `[defaults]` is its own, and `entry` stays the theme it extends unless the nearest one sets its own.
+- The theme it extends is looked for beside it first, then in `/etc/mlem/themes` and `/usr/share/mlem/themes`. `default` without such a folder is the one built into the renderer.
+
+A `.slint` file reaches the files of a theme it extends as `@NAME`: `import { Band } from "@base/theme.slint";`. The bundle has every layer, each as `themes/NAME/…`, and the renderer unpacks them side by side.
+
+| Decision | Why | Rejected |
+| --- | --- | --- |
+| A theme reuses the parts that the one it extends exports | A component that inherits a theme's `Splash` hides that theme's options from `[defaults]`; one that puts it inside its own `Window` makes Slint warn that a window is in a window | Inheriting the `Splash` of the theme it extends |
+| Catnip's rules, word for word | One pack has a Catnip theme and a Mlem theme on top of others; one set of rules is one thing to learn | Mrrp's, which has no `extends` |
+
+What M6 built: all of the above. `mlem-preview` loads the theme again when a file of any of its layers is saved.
 
 ## The entry and the farewell
 
@@ -169,6 +196,26 @@ What M5 built:
 - **The log** is the last 100 lines: the kernel's messages above debug, read from `/dev/kmsg` as they come, and `[  OK  ] Started …` for each unit PID 1 announces. A line has at most 240 bytes. The renderer is sent the log only while the view is shown.
 - **Mlem's details view is a theme of its own**, `ui/details.slint` in `mlem-theme`, built into the renderer: `Details` over the whole output, and the prompt card below it. The renderer compiles it the first time Esc is pressed, and shows it in the theme's place. Its options are `details-background`, `details-text` and `details-accent`, which a theme sets in its `[defaults]` and a user in `[theme_options]`; a theme that does not have them as properties of its own is not told that they are unknown. A theme with `own_details = true` keeps the output, and draws `Details` itself when `Mlem.details` is true.
 - **Not built:** the plain look has no details view. With no theme, Esc only clears the field.
+
+## Translations
+
+The splash speaks the system's language, the one of `LC_MESSAGES`, or of `LANG`, in `/etc/locale.conf`, as far as somebody has translated it. Mlem's own texts are in German, Spanish and French: the [ready-made parts](#a-theme-from-ready-made-parts), the default theme's, those of `mlem import-plymouth`'s themes, and what systemd-cryptsetup asks and says, such as "Please enter passphrase for disk root:". English stays for everybody else.
+
+A theme's own texts are translated if they are inside of `@tr()`, as in Mrrp, from one `.po` file for each language in its folder: `lang/fr.po`, or `lang/pt_BR.po` for one country's. What the theme does not translate is looked up in the themes it extends, then among Mlem's own texts, and what is not there either stays as it is.
+
+```bash
+mlem-preview ./my-theme --language fr
+```
+
+- `mlem bundle` reads the language and puts its name in the bundle; the renderer puts the translations into the `.slint` files as it reads them. Nothing has to be compiled.
+- A theme that compares a text of Mlem's compares the translated one: `Mlem.prompt.message` arrives translated.
+- `@tr("context" => "text")` tells two meanings of a text apart. There are no plurals.
+- Entries marked as `fuzzy` are not used. A translation with other places for values than its text, or a line that makes no sense, is reported when the theme is compiled: by `mlem bundle` for the system's language, by `mlem-preview --language` for another.
+- The plain look and the journal are in English only: the first has to work with the kernel's font, the second is what one looks up.
+
+For another language in Mlem itself, copy `crates/mlem-theme/lang/fr.po`, translate it, and add it to the list at the top of `words.rs`. A unit test says what is missing.
+
+What M6 built: all of the above, with Mrrp's `words.rs`, and the texts of systemd 262's `systemd-cryptsetup`.
 
 ## What a theme cannot do
 
@@ -190,9 +237,29 @@ penumbra/
 
 Mlem and Mrrp use the same Slint version, pinned in both. Raising it is one change in both, with new golden images.
 
+What M6 built: what such a pack needs, and no pack. Catnip's `[handoff]` picture and `entry = "own"` were there already; `Mrrp.splash` is in Mrrp, with `SplashCover`, which shows Mlem's last picture over everything for 300 ms and fades it out in 600 ms. Penumbra's pack is left for later, in Penumbra's own installer.
+
 ## Porting a Plymouth theme
 
 `mlem import-plymouth THEME` converts a theme of Plymouth's two-step plugin, the most common kind: its background colours, its logo, its throbber and animation sequences, its progress bar and its password prompt pictures become a `theme.toml` and a `.slint` file that use the parts above. Script themes are programs in Plymouth's own language and are ported by hand; the [interface](#the-mlem-interface) has an equivalent for what their callbacks receive.
+
+What M6 built. `mlem import-plymouth NAME` reads `/usr/share/plymouth/themes/NAME/NAME.plymouth` and writes `/etc/mlem/themes/NAME`, or `--to FOLDER`. It does not write over a folder that is there, unless `--force`. What it could not carry over it says, and writes at the top of the `.slint` file.
+
+| Plymouth's | Mlem's |
+| --- | --- |
+| `BackgroundStartColor`, `BackgroundEndColor`, `background-tile.png`, `background.png` (`ScaleBackgroundImage`) | The same gradient, tile and picture; a scaled picture covers the output |
+| `throbber-*.png` | A sequence at 30 frames a second, looped, at `HorizontalAlignment` and `VerticalAlignment` |
+| `progress-*.png` | A sequence bound to progress, which then takes the throbber's place, as in two-step |
+| `watermark.png`, `header-image.png`, `corner-image.png`, `bgrt-fallback.png` | Placed as two-step places them; the firmware's logo where a mode says `UseFirmwareBackground` |
+| `box.png`, `lock.png`, `entry.png`, `bullet.png`, `capslock.png`, `keyboard.png` | The prompt, laid out as two-step lays it out, with the question below |
+| `ProgressBar*` | The bar, never wider than the output |
+| `[boot-up]`, `[shutdown]`, `[reboot]`, `[updates]`, `[firmware-upgrade]` | The phases, each with what it uses; `Title` and `SubTitle` inside `@tr()` |
+| `Font`, `TitleFont` | The family that fontconfig finds for it, copied into `fonts/`, at the size in pixels |
+
+- Pictures keep their size in pixels: each is in `[images]` with its longest side.
+- The theme's entry is its own when a mode starts from the firmware's logo, and the fade otherwise.
+- Left out, and said: the end animation (`animation-*`), until the farewell is built; `Transition`; the console log's colours and font; `keymap-render.png`; `[system-upgrade]` and `[system-reset]` where they differ from `[updates]`.
+- Tested: every two-step theme of Arch's `plymouth` package (`bgrt`, `glow`, `spinfinity`, `spinner`) and Penumbra's converts, compiles and draws in the boot, a prompt and an update (`every_installed_two_step_theme_converts_and_runs`). `cargo xtask test --theme spinner` boots the VM with this computer's `spinner`, converted. `breeze-plymouth`, in Arch's repositories too, was not tried.
 
 ## Previewing
 
@@ -208,8 +275,20 @@ What M4 built. `mlem-preview THEME`, where THEME is an installed theme's name or
 - `--option NAME=VALUE`, as `[theme_options]` in `mlem.toml`.
 - `--screenshot FILE --at MS` writes the screen MS after the entry began, with the clock stepped as frames would step it, so the picture is the same on every computer. It ends with 1 if the theme has an error. `cargo xtask golden` uses it.
 
-Not built yet: several monitors, progress and status lines, the details view, the farewell, and `mlem try`.
-- `sudo mlem try THEME` runs the real `mlemd` on a free VT with a simulated boot, for what only a real screen shows. It ends with the simulated boot, or at once with Ctrl+Alt+Backspace, and switches back to the VT it came from.
+Not built yet in `mlem-preview`: several monitors, progress and status lines, the details view and the farewell.
+
+What M6 built: `sudo mlem try THEME`, for what only a real screen shows. THEME is an installed theme's name or a theme's folder. It makes a bundle with that theme, as `mlem bundle` would, and runs the real `mlemd` with it on the first VT from tty8 that nobody has open. A boot is played to it: five units, a disk's passphrase, six more units, and the end. "wrong" is refused, and anything else opens the disk.
+
+- It ends at the end of that boot, or at once with Ctrl+Alt+Backspace. Ctrl+Alt+F-keys and Ctrl+Alt+Delete end it too, instead of switching or restarting. The VT that was in front comes back.
+- A line at the bottom says how to end it, until the passphrase is asked. `mlemd`'s log comes on the terminal, as `mlemd: …`.
+- Nothing is kept: no boot for the progress of the next ones, no handoff record. Its folder, `/run/mlem-try`, is removed at the end. One runs at a time; a folder left by one that died is taken over.
+- The `try` scenario runs it twice in the VM once the boot is over: to its end, and ended by Ctrl+Alt+Backspace at the prompt.
+
+| Decision | Why | Rejected |
+| --- | --- | --- |
+| A VT from tty8 on that nobody has open | tty1 to tty6 are the display manager's and logind's gettys; a VT in use would lose what it shows | The VT in front |
+| A socket and a folder of requests of its own | The system's requests, such as a USB disk's passphrase, must never go to a theme being tried | Plymouth's socket and systemd's folder, with a made-up request |
+| Every VT switch ends it | A theme being tried can hide everything: the way out needs no screen | A time limit alone |
 
 ## Failure and fallback
 

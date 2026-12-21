@@ -1,0 +1,87 @@
+# Mlem in German. docs/design/themes.md, "Translations", says how to add a language.
+msgid ""
+msgstr ""
+"Language: de\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. Under the field, while the Caps Lock key's light is on
+msgid "Caps Lock is on"
+msgstr "Die Feststelltaste ist aktiv"
+
+#. What is asked for, inside of other texts: "Wrong {}, try again" and systemd's "Please enter {} for disk {}:"
+msgid "passphrase"
+msgstr "Passphrase"
+
+msgid "recovery key"
+msgstr "Wiederherstellungsschlüssel"
+
+msgid "PIN"
+msgstr "PIN"
+
+msgid "answer"
+msgstr "Antwort"
+
+#. The same, as the label of the field
+msgid "Passphrase"
+msgstr "Passphrase"
+
+msgid "Recovery key"
+msgstr "Wiederherstellungsschlüssel"
+
+#. Instead of a field, for a FIDO2 key
+msgid "Touch your security key"
+msgstr "Berühren Sie Ihren Sicherheitsschlüssel"
+
+#. While the disk tries what was typed
+msgid "Checking…"
+msgstr "Wird geprüft…"
+
+#. {} is one of the texts above: passphrase, recovery key, PIN or answer
+msgid "Wrong {}, try again"
+msgstr "{} falsch, bitte erneut versuchen"
+
+#. Under the prompt: other disks ask after this one
+msgid "One more disk waits"
+msgstr "Ein weiteres Laufwerk wartet"
+
+msgid "More disks wait"
+msgstr "Weitere Laufwerke warten"
+
+#. What the default theme says while the computer shuts down, restarts or updates
+msgid "Powering off"
+msgstr "Wird ausgeschaltet"
+
+msgid "Restarting"
+msgstr "Wird neu gestartet"
+
+#. {} is a number of percent
+msgid "Installing updates, {}%"
+msgstr "Updates werden installiert, {} %"
+
+msgid "Updating the firmware"
+msgstr "Firmware wird aktualisiert"
+
+#. systemd-cryptsetup's question: what it asks for, then the name of the disk
+msgid "Please enter {} for disk {}:"
+msgstr "Bitte {} für das Laufwerk {} eingeben:"
+
+#. systemd-cryptsetup's other questions and messages
+msgid "Please enter security token PIN:"
+msgstr "Bitte die PIN des Sicherheitstokens eingeben:"
+
+msgid "Please enter LUKS2 token PIN:"
+msgstr "Bitte die PIN des LUKS2-Tokens eingeben:"
+
+msgid "Please enter TPM2 PIN:"
+msgstr "Bitte die TPM2-PIN eingeben:"
+
+#. The name of the token, then that of the disk
+msgid "Please enter PIN for security token '{}' in order to unlock {}:"
+msgstr "Bitte die PIN des Sicherheitstokens „{}“ eingeben, um {} zu entsperren:"
+
+msgid "Please confirm presence on security token to unlock."
+msgstr "Bitte am Sicherheitstoken die Anwesenheit bestätigen, um zu entsperren."
+
+msgid "Please verify user on security token to unlock."
+msgstr "Bitte am Sicherheitstoken die Identität bestätigen, um zu entsperren."

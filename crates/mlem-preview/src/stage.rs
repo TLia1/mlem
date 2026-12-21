@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use mlem_core::config::{Loose, Problem};
+use mlem_core::locale::Locale;
 use mlem_core::renderer::{OsRelease, Rect, View};
 use mlem_theme::{Before, Frame, Monitor, Screen, Source, Theme, Windows, Xrgb};
 
@@ -93,11 +94,12 @@ pub struct Stage {
     windows: Windows,
     /// As the command line names it.
     theme: String,
+    language: Locale,
     options: BTreeMap<String, Loose>,
     bridge: Bridge,
     pub monitor: Monitor,
-    /// The theme's folder, None for the built-in one.
-    folder: Option<PathBuf>,
+    /// The theme's folder, and those of the themes it extends.
+    folders: Vec<PathBuf>,
     loaded: Option<(Theme, Screen)>,
     /// What the monitor shows, as the renderer's memory would hold it.
     pixels: Vec<Xrgb>,
@@ -108,23 +110,38 @@ impl Stage {
     pub fn new(
         windows: Windows,
         theme: String,
+        language: Locale,
         options: BTreeMap<String, Loose>,
         bridge: Bridge,
         monitor: Monitor,
     ) -> Self {
-        Self { windows, theme, options, bridge, monitor, folder: None, loaded: None, pixels: Vec::new(), told: None }
+        Self {
+            windows,
+            theme,
+            language,
+            options,
+            bridge,
+            monitor,
+            folders: Vec::new(),
+            loaded: None,
+            pixels: Vec::new(),
+            told: None,
+        }
     }
 
     /// Loads the theme and shows it over the bridge frame, or the default
     /// one if it is broken, as the renderer would. Returns what is wrong
     /// with it. Its entry waits for [`Self::enter`].
     pub fn load(&mut self) -> Result<Vec<Problem>, String> {
-        let source = Source::named_on_command_line(&self.theme)?;
-        self.folder = source.folder().map(Path::to_owned);
+        let source = Source::named_on_command_line(&self.theme)?.speaking(&self.language);
+        // A change to a theme it extends, or to a translation, shows too.
+        self.folders = source.own_folders();
         let (theme, mut problems) = match Theme::load(source, &self.options, OsRelease::default()) {
             Ok(theme) => (theme, Vec::new()),
             Err(problems) => {
-                let theme = Theme::built_in().map_err(|problems| format!("{problems:?}"))?;
+                let built_in = Source::built_in().speaking(&self.language);
+                let theme = Theme::load(built_in, &BTreeMap::new(), OsRelease::default())
+                    .map_err(|problems| format!("{problems:?}"))?;
                 (theme, problems)
             }
         };
@@ -180,7 +197,7 @@ impl Stage {
     /// When each of the theme's files last changed, to see that one has.
     pub fn stamps(&self) -> BTreeMap<PathBuf, SystemTime> {
         let mut stamps = BTreeMap::new();
-        let mut folders: Vec<PathBuf> = self.folder.iter().cloned().collect();
+        let mut folders: Vec<PathBuf> = self.folders.clone();
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
                 match entry.file_type() {

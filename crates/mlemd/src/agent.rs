@@ -33,8 +33,14 @@ pub struct Agent {
 impl Agent {
     /// Watches the folder, which Mlem creates if systemd has not yet.
     pub fn new(run: &Dir) -> io::Result<Self> {
-        run.create_dirs(FOLDER, 0o755)?;
-        let folder = run.dir(FOLDER)?;
+        Self::in_folder(run, FOLDER)
+    }
+
+    /// The same for the folder `name` in `base`: `mlemd --try`'s is in the
+    /// folder that `mlem try` made, and only `mlem try` writes there.
+    pub fn in_folder(base: &Dir, name: &str) -> io::Result<Self> {
+        base.create_dirs(name, 0o755)?;
+        let folder = base.dir(name)?;
         let watch = Watch::new(&folder)?;
         Ok(Self { folder, watch, known: BTreeSet::new() })
     }

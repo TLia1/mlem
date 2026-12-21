@@ -12,7 +12,7 @@ Nine milestones lead from an empty workspace to 1.0. Each one ends in something 
 | M3 · The handoff chain | The bridge frame, `CatnipHandoff` with a branch of Catnip, the BGRT, `simpledrm` to the real driver, `CLOSEFB`, the handoff record, the monitor in the VM | `hundred-boots` from OVMF's logo to Mrrp's login screen with no gap; on the laptop, a film with no black frame after the firmware's logo |
 | M4 · Themes | The renderer and its sandbox, the Slint loader, `@mlem`, the parts, sequences, options, the preview, golden images | The default theme and two more; `kill-renderer` passes with a theme; a theme writer needs no reboot |
 | M5 · The whole boot | Progress from earlier boots, the details view, messages, more disks, the shutdown and update phases, `mlem-save` | `update`, `reboot` and `two-disks` pass |
-| M6 · Customisation | `extends`, `mlem import-plymouth`, translations, `mlem try`, theme packs with Catnip and Mrrp, `Mrrp.splash` in a branch of Mrrp | Penumbra's look runs from Catnip through Mlem into Mrrp; a two-step theme from Arch's repositories converts and runs |
+| M6 · Customisation | `extends`, `mlem import-plymouth`, translations, `mlem try`, `Mrrp.splash` in Mrrp | A two-step theme from Arch's repositories converts and runs; `try` passes |
 | **M7 · Daily driver** | Package, `mlem doctor`, `mlem log`, hardware checklist | **Mlem is the laptop's only boot splash for two weeks** |
 | **M8 · Hardening and 1.0** | seccomp, review of the root part, fuzzing of every parser, other distributions, aarch64 | **1.0 release; every machine in the test list passes the checklist** |
 

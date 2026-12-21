@@ -220,6 +220,31 @@ fn a_theme_from_the_bundle_is_unpacked_and_drawn() {
 }
 
 #[test]
+fn the_theme_speaks_the_bundle_s_language() {
+    let splash = concat!(
+        "export component Splash inherits Window {\n",
+        "    Rectangle { y: 0; height: 50px; background: @tr(\"Hello\") == \"Bonjour\" ? #ff0000 : #0000ff; }\n",
+        "    Rectangle { y: 50px; height: 50px; background: @tr(\"Restarting\") == \"Redémarrage\" ? #00ff00 : #0000ff; }\n",
+        "}\n",
+    );
+    let entries: [(&str, &[u8]); 3] = [
+        ("themes/words/theme.slint", splash.as_bytes()),
+        ("themes/words/lang/fr.po", b"msgid \"Hello\"\nmsgstr \"Bonjour\"\n"),
+        (bundle::names::LANGUAGE, b"fr_FR.UTF-8"),
+    ];
+    let mlemd = Mlemd::start(&bundle::write(&entries), "words");
+    let memory = Shared::create(c"mlem-test-output", (WIDTH * HEIGHT * 4) as usize).unwrap();
+    mlemd.outputs(&memory);
+    assert_eq!(mlemd.next_but_problems(), FromRenderer::Ready);
+    mlemd.send(&ToRenderer::State(prompt()));
+    settle(&mlemd);
+    let count = |colour: [u8; 4]| memory.bytes().as_chunks::<4>().0.iter().filter(|pixel| **pixel == colour).count();
+    // Its own translation, and Mlem's; nothing that stayed in English.
+    assert!(count([0, 0, 0xff, 0]) > 0 && count([0, 0xff, 0, 0]) > 0);
+    assert_eq!(count([0xff, 0, 0, 0]), 0);
+}
+
+#[test]
 fn a_broken_theme_gives_way_to_the_default_one() {
     let entries: [(&str, &[u8]); 1] = [("themes/broken/theme.slint", b"export component Splash inherits Window {")];
     let mlemd = Mlemd::start(&bundle::write(&entries), "broken");

@@ -22,6 +22,10 @@ mod tests;
 /// abstract socket, without the NUL in front.
 pub const SOCKET: &[u8] = b"/org/freedesktop/plymouthd";
 
+/// `mlemd --try`'s instead, so that the system's splash, or its `plymouth`
+/// commands, have nothing to do with it (docs/design/themes.md, "Previewing").
+pub const TRY_SOCKET: &[u8] = b"/org/freedesktop/plymouthd/mlem-try";
+
 /// The most bytes of an argument: its length is a byte that counts the NUL.
 pub const MAX_ARGUMENT: usize = 254;
 

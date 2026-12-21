@@ -173,9 +173,22 @@ The picture, from the firmware to the login screen.
 2. `mlem import-plymouth` for two-step themes, tested on every two-step theme in Arch's repositories.
 3. Translations, as Mrrp's.
 4. `mlem try` on a spare VT.
-5. A theme pack: Penumbra for Catnip, Mlem and Mrrp, and `Mrrp.splash` in a branch of Mrrp.
+5. `Mrrp.splash` in Mrrp: a login screen can start from Mlem's last picture.
 
-**Done when** Penumbra's look goes from Catnip through Mlem into Mrrp without anything changing on screen but what the themes animate.
+**Done when** a two-step theme from Arch's repositories converts and runs in the VM, and `try` passes.
+
+Penumbra's pack, its themes for Catnip, Mlem and Mrrp made to hand over to each other, is left for later: Penumbra installs its themes with its own installer, and the pack will be made there. What it needs is built: Catnip's handoff picture, `entry = "own"`, and `Mrrp.splash`.
+
+**Watch out**
+
+- A theme's `init` runs before its options are set. A colour copied from an option into `Style` in `init` was always the default: `default` and `minimal` had this since M4, and `minimal`'s accent never reached its parts. An option is bound to `Style` with `<=>` instead, and has to be `in-out`, since Slint refuses to link an `in` property.
+- In a theme that extends another, `entry` stays the other's unless the nearest theme sets its own.
+- A converted theme draws in its own colours, which the camera does not know: the run sets its `text`, `alarm` and `warning` options to the plain look's. `spinner`'s logo is the console's white, and its Caps Lock warning is a picture, so the console-text check and `caps-lock`'s look at the screen are left out for converted themes *(VM)*.
+- `breeze-plymouth`, in Arch's repositories, was not tried: it is not installed here, and would have had to be downloaded. The four two-step themes of Arch's `plymouth` package and Penumbra's were.
+- `mlem try`'s line at the bottom has the plain look's text colour: the scenario took it for the prompt and typed too soon. It looks above that line now *(VM)*.
+- The console's text has that colour too: the keys for a second `mlem try` went to tty1 before `mlemd` had taken tty8 *(VM)*.
+- systemd's `kbd-model-map` gives the console's `us` the option `terminate:ctrl_alt_bksp`. Backspace with Ctrl and Alt is then `Terminate_Server`, and xkb counts Ctrl and Alt as used by the key: `mlem try` never saw Ctrl+Alt+Backspace until it took `Terminate_Server` by itself *(VM)*.
+- Mrrp's greeter reads nothing outside its theme's folder once it is in its sandbox. A Mrrp theme cannot import another one from beside it: a pack's Mrrp theme has to be a whole theme.
 
 ## M7 · Daily driver
 

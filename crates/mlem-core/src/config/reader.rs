@@ -133,11 +133,17 @@ impl<'a> Section<'a> {
     }
 
     /// Puts the value of `key` into `into`, if there is one and it is right.
-    pub fn read<T: Value>(&mut self, key: &'static str, into: &mut T) {
-        if let Some(value) = self.look_up(key) {
-            match T::read(value) {
-                Ok(value) => *into = value,
-                Err(mistake) => self.report(key, mistake),
+    /// Returns whether it did.
+    pub fn read<T: Value>(&mut self, key: &'static str, into: &mut T) -> bool {
+        let Some(value) = self.look_up(key) else { return false };
+        match T::read(value) {
+            Ok(value) => {
+                *into = value;
+                true
+            }
+            Err(mistake) => {
+                self.report(key, mistake);
+                false
             }
         }
     }

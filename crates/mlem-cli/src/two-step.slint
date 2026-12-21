@@ -1,0 +1,319 @@
+// {{ABOUT}}
+//
+// Plymouth's two-step plugin, as Mlem draws it (docs/design/themes.md,
+// "Porting a Plymouth theme"). The pictures, colours and places are options
+// in theme.toml; what each phase shows is in `Modes`, from the theme's
+// [boot-up], [shutdown], [reboot], [updates] and [firmware-upgrade]. Places
+// follow two-step's rules: an animation is centred at its fractions of the
+// screen, the rest is put at them as a part of the room that is left.
+
+import { Frames, Mlem, Phase, PromptKind } from "@mlem";
+import { BridgeLogo, LayoutBadge, Logo, Messages, Sequence, Style } from "@mlem-widgets";
+
+export struct Mode {
+    progress-bar: bool,
+    animation: bool,
+    firmware-background: bool,
+    quiet: bool,
+    percent: bool,
+    title: string,
+    subtitle: string,
+}
+
+global Modes {
+{{MODES}}
+}
+
+export component Splash inherits Window {
+    // Plymouth's gradient, from the top to the bottom, then
+    // background-tile.png or background.png over it.
+    in property <color> background-top: #0073b3;
+    in property <color> background-bottom: #00457e;
+    in property <image> background-tile;
+    in property <image> background-picture;
+    in property <image> watermark;
+    in property <float> watermark-x: 1;
+    in property <float> watermark-y: 0.5;
+    // Above the animation.
+    in property <image> header;
+    // In the corner at the bottom on the right.
+    in property <image> corner;
+    // Where the firmware's logo is wanted and there is none.
+    in property <image> firmware-fallback;
+
+    // throbber-*.png, played over and over; progress-*.png, one for each
+    // stretch of progress, in its place if there are any.
+    in property <Frames> throbber;
+    in property <Frames> steps;
+    in property <float> animation-x: 0.5;
+    in property <float> animation-y: 0.5;
+    in property <bool> message-below-animation;
+
+    // The password dialog.
+    in property <image> box;
+    in property <image> lock;
+    in property <image> entry;
+    in property <image> bullet;
+    in property <image> caps-lock;
+    in property <image> keyboard;
+    in property <float> dialog-x: 0.5;
+    in property <float> dialog-y: 0.5;
+    in property <bool> dialog-clears-firmware-background;
+
+    in property <color> bar-track: #ffffff;
+    in property <color> bar-ink: #000000;
+    in property <length> bar-width: 400px;
+    in property <length> bar-height: 5px;
+    in property <float> bar-x: 0.5;
+    in property <float> bar-y: 0.5;
+
+    in property <float> title-x: 0.5;
+    in property <float> title-y: 0.5;
+    in property <string> font;
+    in property <int> font-weight: 400;
+    // Bound to the parts' style: `init` runs before the options are set.
+    in-out property <length> font-size <=> Style.body-size;
+    in property <string> title-font;
+    in property <int> title-weight: 400;
+    in property <length> title-size: 26px;
+    in-out property <color> text <=> Style.ink;
+    // Plymouth has neither text: "Wrong passphrase" and "Caps Lock is on"
+    // are in Mlem's colours, unless these say otherwise.
+    in-out property <color> alarm <=> Style.alarm;
+    in-out property <color> warning <=> Style.warning;
+
+    property <Mode> mode: Mlem.phase == Phase.shutdown ? Modes.shutdown
+        : Mlem.phase == Phase.reboot ? Modes.reboot
+        : Mlem.phase == Phase.update ? Modes.update
+        : Mlem.phase == Phase.firmware-update ? Modes.firmware-update
+        : Modes.boot;
+    property <bool> asking: Mlem.prompt.kind != PromptKind.none;
+    property <bool> updating: Mlem.phase == Phase.update || Mlem.phase == Phase.firmware-update;
+    property <float> value: clamp(root.updating ? Mlem.update-progress : Mlem.progress, 0, 1);
+    property <bool> animating: root.mode.animation && !root.asking;
+    property <bool> has-steps: root.steps.images.length > 0;
+    property <length> sprite-height: max(root.height-of(root.throbber), root.height-of(root.steps));
+    property <length> animation-bottom: root.height * root.animation-y + root.sprite-height / 2;
+
+    pure function height-of(frames: Frames) -> length {
+        return frames.images.length > 0 ? frames.images[0].height * 1phx : 0px;
+    }
+
+    background: @linear-gradient(180deg, root.background-top 0%, root.background-bottom 100%);
+    default-font-family: root.font;
+    default-font-size: root.font-size;
+    default-font-weight: root.font-weight;
+
+    init => {
+        // two-step's own, before the theme's options.
+        Style.ink = #ffffff;
+        Style.body-size = 16px;
+    }
+
+    if root.background-tile.width > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.background-tile;
+        horizontal-tiling: repeat;
+        vertical-tiling: repeat;
+    }
+    // Made the size of the output by [images] in theme.toml.
+    if root.background-tile.width == 0 && root.background-picture.width > 0: Logo {
+        source: root.background-picture;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+    }
+
+    // The firmware's logo, where it already is, as UseFirmwareBackground
+    // shows it.
+    property <bool> firmware: root.mode.firmware-background && !(root.asking && root.dialog-clears-firmware-background);
+    BridgeLogo {
+        visible: root.firmware && Mlem.bridge.has-image;
+    }
+    if root.firmware && !Mlem.bridge.has-image && root.firmware-fallback.width > 0: Logo {
+        source: root.firmware-fallback;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+    }
+
+    if root.watermark.width > 0: Logo {
+        source: root.watermark;
+        x: (root.width - self.width) * root.watermark-x;
+        y: (root.height - self.height) * root.watermark-y;
+    }
+    if root.corner.width > 0: Logo {
+        source: root.corner;
+        x: root.width - self.width - 20px;
+        y: root.height - self.height - 20px;
+    }
+    if root.header.width > 0: Logo {
+        source: root.header;
+        x: (root.width - self.width) / 2;
+        y: root.height * root.animation-y - root.sprite-height / 2 - self.height;
+    }
+
+    if root.animating && !root.has-steps && root.throbber.images.length > 0: Sequence {
+        frames: root.throbber;
+        x: root.width * root.animation-x - self.width / 2;
+        y: root.height * root.animation-y - self.height / 2;
+    }
+    if root.animating && root.has-steps: Sequence {
+        frames: root.steps;
+        position: root.value;
+        x: root.width * root.animation-x - self.width / 2;
+        y: root.height * root.animation-y - self.height / 2;
+    }
+
+    if root.mode.progress-bar: Rectangle {
+        width: min(root.bar-width, root.width);
+        height: root.bar-height;
+        x: (root.width - self.width) * root.bar-x;
+        y: (root.height - self.height) * root.bar-y;
+        background: root.bar-track;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.value;
+            background: root.bar-ink;
+        }
+    }
+    if root.mode.progress-bar && root.mode.percent: Text {
+        x: 0;
+        width: root.width;
+        y: (root.height - root.bar-height) * root.bar-y + root.bar-height + 8px;
+        horizontal-alignment: center;
+        text: round(root.value * 100) + "%";
+        color: root.text;
+    }
+
+    if root.mode.title != "" && !root.asking: VerticalLayout {
+        width: root.width;
+        height: self.preferred-height;
+        x: 0;
+        y: (root.height - self.preferred-height) * root.title-y;
+        spacing: 6px;
+        Text {
+            text: root.mode.title;
+            horizontal-alignment: center;
+            color: root.text;
+            font-family: root.title-font;
+            font-weight: root.title-weight;
+            font-size: root.title-size;
+        }
+        Text {
+            text: root.mode.subtitle;
+            horizontal-alignment: center;
+            color: root.text;
+        }
+    }
+
+    if !root.mode.quiet: Messages {
+        x: root.message-below-animation ? root.width * 0.1 : 10px;
+        width: root.message-below-animation ? root.width * 0.8 : root.width - 20px;
+        y: root.message-below-animation ? root.animation-bottom + 10px : 10px;
+        height: self.preferred-height;
+        color: root.text;
+        most: 2;
+    }
+
+    // The dialog: box.png, and in front of it lock.png beside entry.png,
+    // with a bullet.png for each character typed. The question is below.
+    property <length> box-width: root.box.width * 1phx;
+    property <length> box-height: root.box.height * 1phx;
+    property <length> lock-width: root.lock.width * 1phx;
+    property <length> entry-width: root.entry.width > 0 ? root.entry.width * 1phx : 300px;
+    property <length> entry-height: root.entry.height > 0 ? root.entry.height * 1phx : 30px;
+    property <length> entry-x: (root.width - root.entry-width - root.lock-width) * root.dialog-x + root.lock-width;
+    property <length> entry-y: (root.height - root.entry-height) * root.dialog-y;
+    property <length> below: root.box.width > 0
+        ? (root.height - root.box-height) * root.dialog-y + root.box-height
+        : root.entry-y + root.entry-height;
+    property <bool> has-field: root.asking && Mlem.prompt.kind != PromptKind.touch;
+    property <length> bullet-size: root.bullet.width > 0 ? root.bullet.width * 1phx : 8px;
+    property <int> room: max(0, floor((root.entry-width - root.bullet-size) / root.bullet-size));
+    property <string> noun: Mlem.prompt.kind == PromptKind.passphrase ? @tr("passphrase")
+        : Mlem.prompt.kind == PromptKind.recovery-key ? @tr("recovery key")
+        : Mlem.prompt.kind == PromptKind.pin ? @tr("PIN")
+        : @tr("answer");
+
+    if root.asking && root.box.width > 0: Logo {
+        source: root.box;
+        x: (root.width - self.width) * root.dialog-x;
+        y: (root.height - self.height) * root.dialog-y;
+    }
+    if root.has-field && root.lock.width > 0: Logo {
+        source: root.lock;
+        x: root.entry-x - root.lock-width;
+        y: (root.height - self.height) * root.dialog-y;
+    }
+    if root.has-field: Rectangle {
+        x: root.entry-x;
+        y: root.entry-y;
+        width: root.entry-width;
+        height: root.entry-height;
+        border-width: root.entry.width > 0 ? 0 : 1px;
+        border-color: root.text;
+        opacity: Mlem.prompt.checking ? 0.5 : 1;
+        if root.entry.width > 0: Image {
+            source: root.entry;
+            width: 100%;
+            height: 100%;
+        }
+        if Mlem.prompt.kind == PromptKind.question: Text {
+            x: root.bullet-size / 2;
+            width: parent.width - root.bullet-size;
+            text: Mlem.prompt.shown;
+            color: root.text;
+            overflow: elide;
+        }
+        if Mlem.prompt.kind != PromptKind.question: Rectangle {
+            for index in min(Mlem.prompt.length, root.room): Rectangle {
+                x: index * root.bullet-size + root.bullet-size / 2;
+                y: (parent.height - root.bullet-size) / 2;
+                width: root.bullet-size;
+                height: root.bullet-size;
+                border-radius: root.bullet.width > 0 ? 0 : self.width / 2;
+                background: root.bullet.width > 0 ? transparent : root.text;
+                if root.bullet.width > 0: Image {
+                    source: root.bullet;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+        }
+    }
+    if root.asking: VerticalLayout {
+        x: root.width * 0.1;
+        width: root.width * 0.8;
+        y: root.below;
+        height: self.preferred-height;
+        spacing: 6px;
+        Text {
+            text: Mlem.prompt.kind == PromptKind.touch ? @tr("Touch your security key") : Mlem.prompt.message;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            color: root.text;
+        }
+        if Mlem.prompt.failed > 0 && !Mlem.prompt.checking: Text {
+            text: @tr("Wrong {}, try again", root.noun);
+            horizontal-alignment: center;
+            color: Style.alarm;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            if Mlem.prompt.caps-lock && root.caps-lock.width > 0: Logo {
+                source: root.caps-lock;
+            }
+            if Mlem.prompt.caps-lock && root.caps-lock.width == 0: Text {
+                text: @tr("Caps Lock is on");
+                color: Style.warning;
+            }
+            if Mlem.prompt.layout != "" && root.keyboard.width > 0: Logo {
+                source: root.keyboard;
+            }
+            if Mlem.prompt.layout != "": LayoutBadge {
+                ink: root.text;
+            }
+        }
+    }
+}

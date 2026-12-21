@@ -20,7 +20,7 @@
 //! show KEY=VALUE            after show-mlem or show UNIT, one line for each property
 //! shown                     the end of those
 //! answer TEXT               what an agent answered to ask
-//! ran ID STATUS HEX         after run: plymouth's exit status, and what it printed
+//! ran ID STATUS HEX         after run or mlem: the exit status, and what was printed
 //! vt N text|graphics        after vt: the VT in front, and its mode
 //! quit-released             after release-quit
 //! loaded MODULE             after modprobe MODULE
@@ -43,7 +43,8 @@
 //! `leds`, `show-mlem`, `show UNIT`, `ask ID`, `journal`, `mlem-log`, `vt`,
 //! `release-quit` (plymouth-quit.service may go on: the VM's generator holds
 //! it until then), `run ID ARGUMENTS`, with the arguments of `plymouth`
-//! after tabs, `modprobe MODULE`, `cat PATH`, `watch-record`, and
+//! after tabs, `mlem ID ARGUMENTS`, the same with the run's `mlem` (from M6
+//! on, for `mlem try`), `modprobe MODULE`, `cat PATH`, `watch-record`, and
 //! `stall WHEN NAME MS`: when a process WHEN starts (`now` for at once),
 //! stop the process NAME for MS milliseconds (docs/development/testing.md,
 //! `stall`); from M5 on, `send HEX`, which writes the bytes to Plymouth's
@@ -52,6 +53,9 @@
 //! root, when the initramfs's libraries are gone.
 
 mod port;
+
+/// The run's `mlem`, which the VM shares (tests/vm/etc/systemd/system-generators/mlem-vm).
+const MLEM: &str = "/share/mlem/mlem";
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -167,13 +171,15 @@ fn obey(port: &Port, command: &str) -> Result<()> {
             port.say("logged");
             Ok(())
         }
-        ("run", rest) => {
+        (command @ ("run" | "mlem"), rest) => {
             let mut words = rest.split('\t');
             let id = words.next().unwrap_or_default().to_owned();
             let arguments: Vec<String> = words.map(str::to_owned).collect();
             let port = port.clone();
-            // `ask-for-password` waits for keys, and `--wait` for the end.
-            thread::spawn(move || match Command::new("plymouth").args(&arguments).output() {
+            let program = if command == "run" { "plymouth" } else { MLEM };
+            // `ask-for-password` waits for keys, `--wait` for the end, and
+            // `mlem try` for its boot to be played.
+            thread::spawn(move || match Command::new(program).args(&arguments).output() {
                 Ok(out) => {
                     let printed: Vec<u8> = out.stdout.iter().chain(&out.stderr).copied().collect();
                     let hex = hex(&printed);

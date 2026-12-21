@@ -6,15 +6,11 @@ import { CapsLockHint, Messages, PassphraseField, ProgressBar, Spinner, Style } 
 
 export component Splash inherits Window {
     in property <color> backdrop;
-    in property <color> accent;
+    in-out property <color> accent <=> Style.accent;
 
     background: root.backdrop;
 
     property <bool> asking: Mlem.prompt.kind != PromptKind.none;
-
-    init => {
-        Style.accent = root.accent;
-    }
 
     // How far the boot has come, or, without earlier boots, a small spinner.
     if Mlem.progress-known: ProgressBar {

@@ -14,6 +14,7 @@ pub mod pixels;
 mod source;
 mod view;
 mod window;
+mod words;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -22,7 +23,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use mlem_core::config::theme::{FADE_MS, Recipe, THEME_FILE, Transition, matches};
+use mlem_core::config::theme::{FADE_MS, FONTS_KEY, Recipe, THEME_FILE, Transition, matches};
 use mlem_core::config::{Loose, Problem, Severity};
 use mlem_core::renderer::{OsRelease, Rect, View};
 use slint::platform::software_renderer::MinimalSoftwareWindow;
@@ -33,8 +34,9 @@ pub use fonts::Fonts;
 pub use images::Images;
 pub use options::Described;
 pub use pixels::{Frame, Xrgb};
-pub use source::{COMPONENT, DETAILS_NAME, Source, installed};
+pub use source::{COMPONENT, DETAILS_NAME, Layer, Source, installed};
 pub use window::Windows;
+pub use words::{Words, files_for};
 
 use options::Refused;
 
@@ -96,7 +98,7 @@ impl Theme {
         let (definition, warnings) = source.compile()?;
         let mut options = source.file().defaults.clone();
         options.extend(given.iter().map(|(name, value)| (name.clone(), value.clone())));
-        let problems = source.problems().iter().cloned().chain(warnings).collect();
+        let problems = source.problems().into_iter().chain(warnings).collect();
         Ok(Self {
             source,
             definition,
@@ -137,11 +139,12 @@ impl Theme {
     pub fn font_files(source: &Source) -> (Vec<Vec<u8>>, Vec<Problem>) {
         let mut files = Vec::new();
         let mut problems = Vec::new();
+        let layer = source.file().layer_of(FONTS_KEY);
         for name in &source.file().fonts {
-            match source.read(name) {
+            match source.read(layer, name) {
                 Ok(data) => files.push(data),
                 Err(e) => problems.push(Problem {
-                    file: source.path(THEME_FILE),
+                    file: source.path_in(layer, THEME_FILE),
                     place: None,
                     severity: Severity::Error,
                     message: format!("fonts.files: {name}: {e}"),
@@ -174,7 +177,8 @@ impl Theme {
         };
         let shown = None;
         let frame = Frame::new(monitor.width, monitor.height);
-        Ok(Screen { window, instance, windows: windows.clone(), monitor, frame, entry, shown, whole: false })
+        let words = self.source.words();
+        Ok(Screen { window, instance, windows: windows.clone(), monitor, frame, entry, shown, whole: false, words })
     }
 
     /// Every option it has, with what it is set to.
@@ -216,7 +220,11 @@ impl Theme {
             // It is made from another one, and that may say so.
             let recipe = file.images.get(name).filter(|recipe| recipe.from.is_none());
             let mut fits = |value: &Loose, from_config: bool| {
-                let mut load = |path: &str| images.file(&self.source, path, recipe.map(|recipe| (recipe, monitor)));
+                // `mlem.toml`'s files are the theme's own; those of
+                // `[defaults]` in the folder of the layer that sets them.
+                let layer = if from_config { 0 } else { file.layer_of(&format!("defaults.{name}")) };
+                let recipe = recipe.map(|recipe| (recipe, monitor));
+                let mut load = |path: &str| images.file(&self.source, layer, path, recipe);
                 let refused = match options::set((&self.definition, &instance), name, value, &mut load) {
                     Ok(()) => return true,
                     Err(Refused::Unknown(why) | Refused::Wrong(why)) => why,
@@ -242,6 +250,10 @@ impl Theme {
         }
         for (name, recipe) in &file.images {
             let from = recipe.from.as_ref().unwrap_or(name);
+            let layer = match used.get(from) {
+                Some(value) if self.given.get(from) == Some(value) => 0,
+                _ => file.layer_of(&format!("defaults.{from}")),
+            };
             let path = match used.get(from) {
                 // Done above.
                 Some(_) if recipe.from.is_none() => continue,
@@ -252,7 +264,7 @@ impl Theme {
                     continue;
                 }
             };
-            match images.file(&self.source, &path, Some((recipe, monitor))) {
+            match images.file(&self.source, layer, &path, Some((recipe, monitor))) {
                 Ok(image) => {
                     if instance.set_property(name, Value::Image(image)).is_err() {
                         self.report(self.about(format!("images.{name}: the theme has no such picture")));
@@ -263,8 +275,9 @@ impl Theme {
         }
         for (name, sequence) in &file.sequences {
             let folder = sequence.files.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let layer = file.layer_of(&format!("sequences.{name}"));
             let names: Vec<String> =
-                self.source.list(folder).into_iter().filter(|file| matches(&sequence.files, file)).collect();
+                self.source.list(layer, folder).into_iter().filter(|file| matches(&sequence.files, file)).collect();
             if names.is_empty() {
                 self.report(self.about(format!("sequences.{name}: no file is {}", sequence.files)));
                 continue;
@@ -272,7 +285,7 @@ impl Theme {
             let recipe = Recipe { size: sequence.size, ..Recipe::default() };
             let mut frames = Vec::new();
             for file in &names {
-                match images.file(&self.source, file, Some((&recipe, monitor))) {
+                match images.file(&self.source, layer, file, Some((&recipe, monitor))) {
                     Ok(image) => frames.push(Value::Image(image)),
                     Err(e) => self.report(self.about(format!("sequences.{name}: {e}"))),
                 }
@@ -344,6 +357,8 @@ pub struct Screen {
     shown: Option<(View, Value)>,
     /// Its next frame is copied whole: another screen was shown meanwhile.
     whole: bool,
+    /// For what systemd-cryptsetup and others say.
+    words: Rc<Words>,
 }
 
 impl Screen {
@@ -354,10 +369,13 @@ impl Screen {
     /// Shows `view`, by changing only what is different. `now` is
     /// `CLOCK_MONOTONIC`, for the time until a question expires.
     pub fn update(&mut self, view: &View, now: Duration) {
-        for (name, value) in view::changes(view, self.shown.as_ref(), now) {
+        let words = self.words.clone();
+        let view = words.view(view);
+        for (name, value) in view::changes(&view, self.shown.as_ref(), now) {
             self.instance.set_global_property(GLOBAL, name, value).expect("the interface has this property");
         }
-        self.shown = Some((view.clone(), view::prompt(view.prompt.as_ref(), now)));
+        let prompt = view::prompt(view.prompt.as_ref(), now);
+        self.shown = Some((view.into_owned(), prompt));
     }
 
     /// The time until a question expires goes on. A theme that shows it is
@@ -491,6 +509,7 @@ impl fmt::Debug for Screen {
 mod tests {
     use std::path::Path;
 
+    use mlem_core::locale::Locale;
     use mlem_core::plain::TEXT;
     use mlem_core::renderer::{Prompt, PromptKind};
 
@@ -683,6 +702,152 @@ mod tests {
         assert!(described.iter().any(|option| option.name == "spinner-size" && option.value == "40"), "{described:?}");
     }
 
+    /// A folder of themes for a test, beside the bundled `rise`.
+    fn themes_beside_rise(test: &str) -> PathBuf {
+        let themes = std::env::temp_dir().join(format!("mlem-theme-{test}-{}", std::process::id()));
+        let rise = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes/rise");
+        copy(&rise, &themes.join("rise"));
+        themes
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+
+    /// A red square, as a PNG.
+    fn red_png(side: u32) -> Vec<u8> {
+        let picture = image::RgbaImage::from_pixel(side, side, image::Rgba([255, 0, 0, 255]));
+        let mut png = Vec::new();
+        picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        png
+    }
+
+    #[test]
+    fn a_theme_on_top_of_another_keeps_the_rest() {
+        let windows = windows();
+        let themes = themes_beside_rise("extends");
+        let mine = themes.join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        // Its own mark, in its own folder; the pulse is still rise's.
+        std::fs::write(mine.join("theme.toml"), "[theme]\nextends = \"rise\"\n[defaults]\nmark = \"mine.png\"\n")
+            .unwrap();
+        std::fs::write(mine.join("mine.png"), red_png(96)).unwrap();
+        let source = Source::at_among(&mine, &[]);
+        let names: Vec<&str> = source.layers().iter().map(|layer| layer.name.as_str()).collect();
+        assert_eq!(names, ["mine", "rise"]);
+        assert_eq!(source.entry(), themes.join("rise/rise.slint"));
+        let theme = Theme::load(source, &BTreeMap::new(), OsRelease::default()).unwrap();
+        let mut output = Output::new(&theme, &windows, Before { picture: None, ..bridge([0, 0, 0]) });
+        output.screen.enter();
+        for ms in [0, 16, 2000, 4000] {
+            windows.stop_time(Duration::from_millis(ms));
+            output.draw();
+        }
+        assert_eq!(theme.problems(), []);
+        assert!(output.count([255, 0, 0]) > 80 * 80, "its own mark");
+        let Some(Value::Struct(pulse)) = output.screen.get("pulse") else { panic!("no pulse") };
+        let Some(Value::Model(images)) = pulse.get_field("images") else { panic!("no images") };
+        assert_eq!(slint::Model::row_count(images), 24, "rise's pulse, from rise's folder");
+        std::fs::remove_dir_all(&themes).unwrap();
+    }
+
+    #[test]
+    fn a_theme_on_top_of_another_can_use_its_parts() {
+        let windows = windows();
+        let themes = std::env::temp_dir().join(format!("mlem-theme-parts-{}", std::process::id()));
+        for name in ["base", "mine"] {
+            std::fs::create_dir_all(themes.join(name)).unwrap();
+        }
+        std::fs::write(
+            themes.join("base/theme.slint"),
+            concat!(
+                "export component Band inherits Rectangle { in property <color> ink; height: 40px; background: self.ink; }\n",
+                "export component Splash inherits Window { in property <color> ink: #00ff00; Band { y: 0; ink: root.ink; } }\n",
+            ),
+        )
+        .unwrap();
+        // Its own Splash, with the band of the theme it extends, twice.
+        std::fs::write(themes.join("mine/theme.toml"), "[theme]\nextends = \"base\"\nentry = \"mine.slint\"\n")
+            .unwrap();
+        std::fs::write(
+            themes.join("mine/mine.slint"),
+            concat!(
+                "import { Band } from \"@base/theme.slint\";\n",
+                "export component Splash inherits Window {\n    in property <color> ink: #ff0000;\n",
+                "    Band { y: 0; ink: root.ink; }\n    Band { y: 100px; ink: #0000ff; }\n}\n",
+            ),
+        )
+        .unwrap();
+        let theme =
+            Theme::load(Source::at_among(&themes.join("mine"), &[]), &BTreeMap::new(), OsRelease::default()).unwrap();
+        let mut output = Output::new(&theme, &windows, bridge([0, 0, 0]));
+        output.screen.skip_entry();
+        windows.stop_time(Duration::ZERO);
+        output.draw();
+        assert_eq!(theme.problems(), []);
+        assert_eq!((output.count([255, 0, 0]), output.count([0, 0, 255])), (640 * 40, 640 * 40));
+        std::fs::remove_dir_all(&themes).unwrap();
+    }
+
+    #[test]
+    fn a_chain_that_cannot_be_followed_is_not_used() {
+        let themes = std::env::temp_dir().join(format!("mlem-theme-chains-{}", std::process::id()));
+        for (name, extends) in [("a", "b"), ("b", "a"), ("orphan", "gone"), ("odd", "../etc")] {
+            std::fs::create_dir_all(themes.join(name)).unwrap();
+            std::fs::write(themes.join(name).join("theme.toml"), format!("[theme]\nextends = \"{extends}\"\n"))
+                .unwrap();
+        }
+        let why = |name: &str| {
+            let problems =
+                Theme::load(Source::at_among(&themes.join(name), &[]), &BTreeMap::new(), OsRelease::default())
+                    .unwrap_err();
+            problems.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(why("a"), ["theme.toml: theme.extends: \"a\" makes a loop (a -> b -> a)"]);
+        assert!(why("orphan")[0].starts_with("theme.toml: theme.extends: there is no theme \"gone\" in "));
+        assert_eq!(why("odd"), ["theme.toml: theme.extends: \"../etc\" cannot be the name of a theme"]);
+        // Nine deep is one too many.
+        for depth in 0..10 {
+            let folder = themes.join(format!("deep{depth}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = if depth < 9 { format!("[theme]\nextends = \"deep{}\"\n", depth + 1) } else { String::new() };
+            std::fs::write(folder.join("theme.toml"), text).unwrap();
+        }
+        assert_eq!(why("deep0"), ["theme.toml: theme.extends: more than 8 themes deep"]);
+        assert_eq!(Source::at_among(&themes.join("deep1"), &[]).layers().len(), 9);
+        std::fs::remove_dir_all(&themes).unwrap();
+    }
+
+    #[test]
+    fn the_built_in_theme_can_be_extended() {
+        let windows = windows();
+        let folder = std::env::temp_dir().join(format!("mlem-theme-on-default-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("theme.toml"),
+            "[theme]\nextends = \"default\"\n[defaults]\nbackdrop = \"#ff0000\"\n",
+        )
+        .unwrap();
+        let source = Source::at_among(&folder, &[]);
+        assert!(source.layers()[1].is_built_in());
+        let theme = Theme::load(source, &BTreeMap::new(), OsRelease::default()).unwrap();
+        let mut output = Output::new(&theme, &windows, bridge([0, 0, 0]));
+        output.screen.enter();
+        windows.stop_time(Duration::from_millis(2000));
+        output.draw();
+        assert_eq!(theme.problems(), []);
+        assert!(output.count([255, 0, 0]) > 640 * 400 / 2);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     #[test]
     fn a_broken_theme_says_why() {
         let folder = std::env::temp_dir().join(format!("mlem-theme-broken-{}", std::process::id()));
@@ -697,5 +862,88 @@ mod tests {
         let none = problems("export component Greeter inherits Window { }\n");
         assert!(none[0].starts_with("theme.slint") && none[0].contains("Splash"), "{none:?}");
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_theme_speaks_the_language_of_the_system() {
+        let windows = windows();
+        let themes = std::env::temp_dir().join(format!("mlem-theme-words-{}", std::process::id()));
+        for name in ["base", "mine"] {
+            std::fs::create_dir_all(themes.join(name).join("lang")).unwrap();
+        }
+        std::fs::write(themes.join("base/lang/fr.po"), "msgid \"Hello\"\nmsgstr \"Salut\"\n").unwrap();
+        // Its own word for it, and one entry that cannot be used.
+        std::fs::write(
+            themes.join("mine/lang/fr.po"),
+            "msgid \"Hello\"\nmsgstr \"Bonjour\"\nmsgid \"{} left\"\nmsgstr \"reste\"\n",
+        )
+        .unwrap();
+        std::fs::write(themes.join("mine/theme.toml"), "[theme]\nextends = \"base\"\nentry = \"theme.slint\"\n")
+            .unwrap();
+        std::fs::write(
+            themes.join("mine/theme.slint"),
+            concat!(
+                "export component Splash inherits Window {\n",
+                "    Rectangle { y: 0; height: 50px; background: @tr(\"Hello\") == \"Bonjour\" ? #ff0000 : #0000ff; }\n",
+                "    Rectangle { y: 50px; height: 50px; background: @tr(\"Restarting\") == \"Redémarrage\" ? #00ff00 : #0000ff; }\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+        let source = Source::at_among(&themes.join("mine"), &[]);
+        let draw = |source: Source| {
+            let theme = Theme::load(source, &BTreeMap::new(), OsRelease::default()).unwrap();
+            let mut output = Output::new(&theme, &windows, bridge([0, 0, 0]));
+            output.screen.skip_entry();
+            windows.stop_time(Duration::ZERO);
+            output.draw();
+            (output.count([255, 0, 0]), output.count([0, 255, 0]), output.count([0, 0, 255]), theme.problems().len())
+        };
+        let (red, green, blue, problems) = draw(source.clone().speaking(&Locale::from_name("fr_FR.UTF-8")));
+        assert!(red > 0 && green > 0 && blue == 0, "{red} {green} {blue}");
+        assert_eq!(problems, 1, "the entry with a place too few");
+        let (red, green, blue, problems) = draw(source.clone());
+        assert!(red == 0 && green == 0 && blue > 0, "in English, {red} {green} {blue}");
+        assert_eq!(problems, 0);
+        assert_eq!(source.limits().len(), 1, "in every language, not only the one it speaks");
+        std::fs::remove_dir_all(&themes).unwrap();
+    }
+
+    /// A theme's `init` runs before its options are set, so it cannot pass
+    /// them on to `Style`: a two-way binding does (docs/design/themes.md,
+    /// "A theme from ready-made parts").
+    #[test]
+    fn an_option_reaches_the_parts_through_a_binding() {
+        let windows = windows();
+        let folder = std::env::temp_dir().join(format!("mlem-theme-binding-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("theme.slint"),
+            concat!(
+                "import { Style } from \"@mlem-widgets\";\n",
+                "export component Splash inherits Window {\n",
+                "    in-out property <color> accent <=> Style.accent;\n",
+                "    in property <color> ink: #00ff00;\n",
+                "    init => { Style.accent = #0000ff; Style.ink = root.ink; }\n",
+                "    Rectangle { y: 0; height: 50px; background: Style.accent; }\n",
+                "    Rectangle { y: 50px; height: 50px; background: Style.ink; }\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+        let draw = |options: &BTreeMap<String, Loose>| {
+            let theme = Theme::load(Source::at_among(&folder, &[]), options, OsRelease::default()).unwrap();
+            let mut output = Output::new(&theme, &windows, bridge([0, 0, 0]));
+            output.screen.skip_entry();
+            windows.stop_time(Duration::ZERO);
+            output.draw();
+            (output.count([255, 0, 0]) > 0, output.count([0, 0, 255]) > 0, output.count([0, 255, 0]) > 0)
+        };
+        let red = || Loose::Text("#ff0000".into());
+        let set = draw(&BTreeMap::from([("accent".to_owned(), red()), ("ink".to_owned(), red())]));
+        let unset = draw(&BTreeMap::new());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(set, (true, false, true), "the bound option is red; the one copied in init is still the default");
+        assert_eq!(unset, (false, true, true), "the theme's defaults");
     }
 }

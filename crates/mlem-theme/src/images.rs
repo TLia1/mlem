@@ -32,20 +32,26 @@ pub struct Images {
 }
 
 impl Images {
-    /// The picture in one of the theme's files. Without a `recipe` it stays
-    /// as it is.
-    pub fn file(&mut self, source: &Source, name: &str, recipe: Option<(&Recipe, Monitor)>) -> Result<Image, String> {
+    /// The picture in one of the files of a layer of the theme. Without a
+    /// `recipe` it stays as it is.
+    pub fn file(
+        &mut self,
+        source: &Source,
+        layer: usize,
+        name: &str,
+        recipe: Option<(&Recipe, Monitor)>,
+    ) -> Result<Image, String> {
         let is_drawing = name.rsplit('.').next().is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
         let image = if is_drawing {
             // These are drawn anew in every size.
             match recipe {
                 Some((recipe, _)) if recipe.blur > 0 => Err("an SVG cannot be blurred".to_owned()),
-                _ => read(source, name).and_then(|data| {
+                _ => read(source, layer, name).and_then(|data| {
                     Image::load_from_svg_data(&data).map_err(|_| "this is no SVG that Slint can draw".to_owned())
                 }),
             }
         } else {
-            self.prepare(source, name, recipe)
+            self.prepare(source, layer, name, recipe)
         };
         image.map_err(|e| format!("{name}: {e}"))
     }
@@ -55,31 +61,38 @@ impl Images {
         self.decoded = None;
     }
 
-    fn prepare(&mut self, source: &Source, name: &str, recipe: Option<(&Recipe, Monitor)>) -> Result<Image, String> {
+    fn prepare(
+        &mut self,
+        source: &Source,
+        layer: usize,
+        name: &str,
+        recipe: Option<(&Recipe, Monitor)>,
+    ) -> Result<Image, String> {
         let plan = recipe.map(|(recipe, monitor)| Plan::new(recipe, monitor)).unwrap_or_default();
-        let key = format!("{name} {plan:?}");
+        let key = format!("{layer}/{name} {plan:?}");
         if let Some(image) = self.ready.get(&key) {
             return Ok(image.clone());
         }
-        let image: Image = plan.apply(&*self.decode(source, name)?).into();
+        let image: Image = plan.apply(&*self.decode(source, layer, name)?).into();
         self.ready.insert(key, image.clone());
         Ok(image)
     }
 
-    fn decode(&mut self, source: &Source, name: &str) -> Result<Rc<DynamicImage>, String> {
+    fn decode(&mut self, source: &Source, layer: usize, name: &str) -> Result<Rc<DynamicImage>, String> {
+        let key = format!("{layer}/{name}");
         if let Some((decoded, image)) = &self.decoded
-            && decoded == name
+            && *decoded == key
         {
             return Ok(image.clone());
         }
-        let image = Rc::new(decode(&read(source, name)?)?);
-        self.decoded = Some((name.to_owned(), image.clone()));
+        let image = Rc::new(decode(&read(source, layer, name)?)?);
+        self.decoded = Some((key, image.clone()));
         Ok(image)
     }
 }
 
-fn read(source: &Source, name: &str) -> Result<Vec<u8>, String> {
-    let data = source.read(name).map_err(|e| e.to_string())?;
+fn read(source: &Source, layer: usize, name: &str) -> Result<Vec<u8>, String> {
+    let data = source.read(layer, name).map_err(|e| e.to_string())?;
     if data.len() > LONGEST_FILE {
         return Err(format!("the file is longer than {} MB", LONGEST_FILE >> 20));
     }

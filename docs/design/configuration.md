@@ -61,11 +61,11 @@ The price is that a change needs a new initramfs. `mlem apply` checks everything
 One file, `/usr/lib/mlem/bundle` in the initramfs, made by `mlem bundle`. It holds:
 
 - the settings, already checked, as one table;
-- the theme, with what it extends, only the files it uses, and its fonts;
+- the theme and the themes it extends, every file of their folders but hidden ones and `preview.png`, their fonts and translations among them;
 - the pictures of `[images]`, already scaled for the outputs of earlier boots;
 - the compiled keymap and the Compose table;
 - the handoff pictures: Catnip's, as `catnipctl handoff` names them, `logo.png` and `logo@2x.png` and the like, each as `handoff/` and its SHA-256, with `handoff.catnip`. `mlem bundle --catnipctl PATH --esp DIR` asks another `catnipctl`, about another ESP; without Catnip, or with a `catnipctl` that has no `handoff`, the bundle has no picture of Catnip's, and says so;
-- `os-release`, and the translations for the language of `/etc/locale.conf`;
+- `os-release`, and the language of `/etc/locale.conf` for messages, such as `fr_FR.UTF-8`: the renderer has Mlem's own translations, and the theme's are in its folder (M6);
 - the [state](#state) of earlier boots.
 
 It is an uncompressed archive with an index, read through one open descriptor: `mlemd` reads the settings and the keymap from it, and gives the renderer the descriptor. The initramfs as a whole is compressed already.

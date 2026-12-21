@@ -8,7 +8,7 @@
 - [Repository layout](#repository-layout)
 - [Build rules](#build-rules)
 
-**M0 to M5 exist so far:** `mlem-sys`, the state machine, the ask files and the bridge frame in `mlem-core`, `mlemd` with the plain look and Plymouth's protocol, the renderer with its sandbox, `mlem-theme`, three themes, `mlem-preview`, `mlem bundle` with the keymap, the pictures, the theme and the state of earlier boots, `mlem save`, progress, the details view, the shutdown and update phases, the units, and `cargo xtask vm`, `test`, `record`, `probe`, `golden`, `size`, `lint` and `deps`, with the test VM's own programs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
+**M0 to M6 exist so far:** `mlem-sys`, the state machine, the ask files and the bridge frame in `mlem-core`, `mlemd` with the plain look and Plymouth's protocol, the renderer with its sandbox, `mlem-theme`, three themes, `extends` and translations, `mlem-preview`, `mlem bundle` with the keymap, the pictures, the theme and the state of earlier boots, `mlem save`, `mlem import-plymouth`, `mlem try`, progress, the details view, the shutdown and update phases, the units, and `cargo xtask vm`, `test`, `record`, `probe`, `golden`, `size`, `lint` and `deps`, with the test VM's own programs. The rest is how the workspace is to be laid out and worked with, written before the code so that it is built this way. Each part is made true as it is built, and the column "From" says when.
 
 [Testing](testing.md) has what is to be tested and how, [Architecture](../design/architecture.md) is the place to start with the code, and the [roadmap](roadmap.md) says what comes in which order.
 
@@ -114,6 +114,7 @@ Comments in the code name the document that explains more, and its section: `(do
 | `cargo xtask vm [--no-mrrp] [--theme NAME]` | M3, M4 | The same, without Mrrp, or with another theme |
 | `cargo xtask test [SCENARIO…] [--gpu DEVICE]` | M1 | Runs the scenarios in that VM, one boot each, filmed |
 | `cargo xtask test [--theme NAME…]` | M4 | The same with another theme, or with each of several |
+| `cargo xtask test --theme spinner` | M6 | With a two-step theme of this computer's Plymouth, converted by `mlem import-plymouth` |
 | `cargo xtask record` | M2 | Boots the VM with this computer's Plymouth, and writes down what systemd, the `plymouth` command and Plymouth send each other: `tests/recordings/plymouth` |
 | `cargo xtask lint` | M0 | Checks the formatting, runs Clippy with warnings denied, then `deps` and the absolute paths in `mlemd` |
 | `cargo xtask deps` | M0 | Checks `mlemd`'s dependencies against the allow-list |
@@ -153,7 +154,7 @@ mlem/
 │   ├── mlem-renderer/      # the sandboxed process that runs a theme
 │   ├── mlem-preview/       # a theme in a desktop window, simulated boots, screenshots
 │   └── mlem-cli/           # the `mlem` command, also `plymouth`; bundle, check, doctor, try, import-plymouth
-├── themes/                 # bundled themes: default, minimal, and the Penumbra port
+├── themes/                 # bundled themes: default, minimal and rise
 ├── packaging/              # units, mkinitcpio hook, dracut module, PKGBUILD, manual pages
 ├── fuzz/                   # fuzz targets, a workspace of its own
 ├── xtask/                  # cargo xtask vm | test | record | lint | deps | probe | golden | size | dist

@@ -1,0 +1,87 @@
+# Mlem in French. docs/design/themes.md, "Translations", says how to add a language.
+msgid ""
+msgstr ""
+"Language: fr\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. Under the field, while the Caps Lock key's light is on
+msgid "Caps Lock is on"
+msgstr "Verr. Maj est activé"
+
+#. What is asked for, inside of other texts: "Wrong {}, try again" and systemd's "Please enter {} for disk {}:"
+msgid "passphrase"
+msgstr "phrase secrète"
+
+msgid "recovery key"
+msgstr "clé de récupération"
+
+msgid "PIN"
+msgstr "PIN"
+
+msgid "answer"
+msgstr "réponse"
+
+#. The same, as the label of the field
+msgid "Passphrase"
+msgstr "Phrase secrète"
+
+msgid "Recovery key"
+msgstr "Clé de récupération"
+
+#. Instead of a field, for a FIDO2 key
+msgid "Touch your security key"
+msgstr "Touchez votre clé de sécurité"
+
+#. While the disk tries what was typed
+msgid "Checking…"
+msgstr "Vérification…"
+
+#. {} is one of the texts above: passphrase, recovery key, PIN or answer
+msgid "Wrong {}, try again"
+msgstr "Erreur de {}, réessayez"
+
+#. Under the prompt: other disks ask after this one
+msgid "One more disk waits"
+msgstr "Un autre disque attend"
+
+msgid "More disks wait"
+msgstr "D’autres disques attendent"
+
+#. What the default theme says while the computer shuts down, restarts or updates
+msgid "Powering off"
+msgstr "Extinction"
+
+msgid "Restarting"
+msgstr "Redémarrage"
+
+#. {} is a number of percent
+msgid "Installing updates, {}%"
+msgstr "Installation des mises à jour, {} %"
+
+msgid "Updating the firmware"
+msgstr "Mise à jour du micrologiciel"
+
+#. systemd-cryptsetup's question: what it asks for, then the name of the disk
+msgid "Please enter {} for disk {}:"
+msgstr "Saisissez la {} du disque {} :"
+
+#. systemd-cryptsetup's other questions and messages
+msgid "Please enter security token PIN:"
+msgstr "Saisissez le code PIN du jeton de sécurité :"
+
+msgid "Please enter LUKS2 token PIN:"
+msgstr "Saisissez le code PIN du jeton LUKS2 :"
+
+msgid "Please enter TPM2 PIN:"
+msgstr "Saisissez le code PIN du TPM2 :"
+
+#. The name of the token, then that of the disk
+msgid "Please enter PIN for security token '{}' in order to unlock {}:"
+msgstr "Saisissez le code PIN du jeton de sécurité « {} » pour déverrouiller {} :"
+
+msgid "Please confirm presence on security token to unlock."
+msgstr "Confirmez votre présence sur le jeton de sécurité pour déverrouiller."
+
+msgid "Please verify user on security token to unlock."
+msgstr "Faites-vous reconnaître par le jeton de sécurité pour déverrouiller."

@@ -18,6 +18,9 @@
 //! If a `mlemd` is still there, as during an offline update, that one is
 //! told instead.
 //!
+//! `mlemd --try FOLDER` is `mlem try`'s: the same, on a VT that nobody
+//! uses, with the bundle and the requests of FOLDER ([`try_out`]).
+//!
 //! Called `plymouth`, it is Plymouth's command, for the initramfs
 //! ([`plymouth::command`]).
 
@@ -45,7 +48,7 @@ use std::time::Duration;
 use mlem_core::bundle::{self, Index};
 use mlem_core::config::Config;
 use mlem_core::handoff::record::Output as RecordedOutput;
-use mlem_core::plymouth::Mode;
+use mlem_core::plymouth::{Mode, SOCKET, TRY_SOCKET};
 use mlem_core::progress::Estimate;
 use mlem_core::renderer::Phase;
 use mlem_core::secret::Passphrase;
@@ -74,6 +77,9 @@ use crate::renderer::{Heard, NewOutput, Renderer};
 /// Where `mlem bundle` puts it in the initramfs (docs/development/packaging.md).
 const BUNDLE: &str = "/usr/lib/mlem/bundle";
 const BUNDLE_LIMIT: u64 = 64 << 20;
+/// In `mlem try`'s folder: its bundle, and its requests.
+const TRY_BUNDLE: &str = "bundle";
+const TRY_ASK: &str = "ask-password";
 /// A card whose driver is still registering it is tried again this often,
 /// for this long.
 const UNREADY_EVERY: Duration = Duration::from_millis(10);
@@ -101,8 +107,9 @@ fn main() -> ExitCode {
         return plymouth::command(&args[1..]);
     }
     match args.get(1).map(String::as_str) {
-        None => daemon(Phase::Boot),
+        None => daemon(Phase::Boot, None),
         Some("restore-console") => restore_console(),
+        Some("--try") if args.len() == 3 => try_out(&args[2]),
         Some(other) => match other.strip_prefix("--phase=").and_then(shutdown_phase) {
             Some((phase, mode)) => shutdown(phase, &mode),
             None => {
@@ -139,11 +146,11 @@ fn shutdown(phase: Phase, mode: &Mode) -> ExitCode {
         Ok(false) => {}
         Err(e) => warning!("Plymouth's socket: {e}"),
     }
-    daemon(phase)
+    daemon(phase, None)
 }
 
-fn daemon(phase: Phase) -> ExitCode {
-    match Daemon::start(phase) {
+fn daemon(phase: Phase, trying: Option<&Try>) -> ExitCode {
+    match Daemon::start(phase, trying) {
         Ok(Some(mut daemon)) => {
             let result = daemon.run();
             if let Err(e) = &result {
@@ -159,6 +166,51 @@ fn daemon(phase: Phase) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// What `mlemd --try` has instead of the system's: `mlem try`'s folder,
+/// with its bundle and its `ask-password`, and the VT it switched to.
+struct Try {
+    folder: Dir,
+    vt: u32,
+}
+
+/// The VTs below this one are those that logind starts gettys on, and that
+/// display managers and desktops use.
+const TRY_FROM: u32 = 8;
+
+/// `mlemd --try FOLDER`: the first VT from [`TRY_FROM`] on that nobody
+/// uses, a boot there that `mlem try` plays, and the VT that was in front
+/// in front again. Nothing stays: no handoff record, no state, no copy of
+/// the bundle, and Ctrl+Alt+Backspace, Ctrl+Alt+Delete or a switch to
+/// another VT end it (docs/design/themes.md, "Previewing").
+fn try_out(folder: &str) -> ExitCode {
+    let switched = Dir::open("/dev").and_then(|dev| {
+        let (free, before) = Vt::free(&dev, TRY_FROM)?;
+        let vt = Vt::open(&dev, free)?;
+        vt.activate(free)?;
+        vt.wait_active()?;
+        Ok((vt, before))
+    });
+    let (vt, before) = match switched {
+        Ok(switched) => switched,
+        Err(e) => {
+            error!("no VT to try on: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    info!("trying on tty{}, from tty{before}", vt.number());
+    let status = match Dir::open(folder) {
+        Ok(folder) => daemon(Phase::Boot, Some(&Try { folder, vt: vt.number() })),
+        Err(e) => {
+            error!("the folder of mlem try: {e}");
+            ExitCode::FAILURE
+        }
+    };
+    if let Err(e) = vt.activate(before) {
+        error!("cannot switch back to tty{before}: {e}; Ctrl+Alt+F{before} does");
+    }
+    status
 }
 
 /// After a crash, a kill or the watchdog, the VT goes back to text mode and
@@ -245,11 +297,13 @@ struct Daemon {
     askers: Vec<(u32, u64, Process)>,
     next_token: u64,
     exit: bool,
+    /// `mlemd --try`: nothing of it stays, and it ends at a word.
+    trying: bool,
 }
 
 impl Daemon {
     /// None if there is nothing to do: the splash at shutdown is off.
-    fn start(phase: Phase) -> io::Result<Option<Self>> {
+    fn start(phase: Phase, trying: Option<&Try>) -> io::Result<Option<Self>> {
         let started = clock::monotonic();
         // Never in a core dump (docs/design/unlocking.md, "The secret").
         memory::not_dumpable()?;
@@ -269,13 +323,16 @@ impl Daemon {
         if let Err(e) = memory::lock(secret.memory()) {
             warning!("cannot lock the passphrase's buffer in memory: {e}");
         }
-        let (keymap, config, pictures, bundle_file, state) = read_bundle(&run);
+        let (keymap, config, pictures, bundle_file, state) = read_bundle(&run, trying.map(|t| &t.folder));
         if phase != Phase::Boot && !config.shutdown.enable {
             info!("[shutdown] enable is false: no splash on the way down");
             notifier.ready()?;
             return Ok(None);
         }
-        let keys = Keys::new(keymap);
+        let mut keys = Keys::new(keymap);
+        if trying.is_some() {
+            keys.end_with_ctrl_alt_backspace();
+        }
         let handoff = Handoff::read(&sys, pictures, &config);
         let mut outputs = Outputs::default();
         // Until an output says what is lit, a dark one takes Catnip's mode.
@@ -283,15 +340,20 @@ impl Daemon {
             outputs.keep_size(mode);
         }
         // One left by an earlier mlemd of this boot is about nothing now.
-        if let Err(e) = record::remove(&run) {
+        if trying.is_none()
+            && let Err(e) = record::remove(&run)
+        {
             warning!("handoff record: {e}");
         }
         let uevents = Uevents::open()?;
-        let agent = Agent::new(&run)?;
+        let agent = match trying {
+            Some(trying) => Agent::in_folder(&trying.folder, TRY_ASK)?,
+            None => Agent::new(&run)?,
+        };
         // Before systemd hears that Mlem is ready: units ordered after it
         // find the socket.
-        let plymouth = plymouth::Socket::listen();
-        let vt = match Vt::in_front(&dev, &sys) {
+        let plymouth = plymouth::Socket::listen(if trying.is_some() { TRY_SOCKET } else { SOCKET });
+        let vt = match trying.map_or_else(|| Vt::in_front(&dev, &sys), |trying| Vt::open(&dev, trying.vt)) {
             Ok(vt) => Some(vt),
             Err(e) => {
                 warning!("no VT: {e}");
@@ -359,7 +421,7 @@ impl Daemon {
             kmsg,
             bundle,
             themed: BTreeSet::new(),
-            record: config.handoff.record,
+            record: config.handoff.record && trying.is_none(),
             recorded: false,
             secret,
             typing: None,
@@ -368,12 +430,13 @@ impl Daemon {
             locks: Locks::default(),
             holding: false,
             ungrab_after: false,
-            real_root: false,
+            real_root: trying.is_some(),
             unready: Vec::new(),
             started,
             askers: Vec::new(),
             next_token: DEVICES,
             exit: false,
+            trying: trying.is_some(),
         }))
     }
 
@@ -751,6 +814,11 @@ impl Daemon {
                 }
             }
             Press::Edit(edit) => self.feed(Event::Edit(edit)),
+            Press::End | Press::SwitchVt(_) | Press::CtrlAltDelete if self.trying => {
+                info!("{press:?}: mlem try ends");
+                self.feed(Event::Terminate);
+            }
+            Press::End => {}
             Press::SwitchVt(target) => {
                 if !self.real_root && !self.proc.exists(INITRD_RELEASE) {
                     info!("PID 1 is in the real root");
@@ -976,6 +1044,7 @@ impl Daemon {
                     renderer.shown(output);
                 }
             }
+            Action::Save(_) if self.trying => {}
             Action::Save(boot) => self.save(boot),
             Action::Exit => {
                 self.forget_record();
@@ -1158,22 +1227,25 @@ type Pictures = Vec<([u8; 32], Vec<u8>)>;
 /// state of earlier boots from the bundle: the initramfs's, or, in the real
 /// root, the copy the boot left in `/run/mlem`. Without a bundle, or with a
 /// broken one, the keyboard is a US one, and every setting has its default.
-fn read_bundle(run: &Dir) -> (Keymap, Config, Pictures, Option<File>, Option<String>) {
+fn read_bundle(run: &Dir, trying: Option<&Dir>) -> (Keymap, Config, Pictures, Option<File>, Option<String>) {
     let kept = format!("{}/{}", kept::FOLDER, kept::BUNDLE);
-    let read = File::open(BUNDLE)
-        .map(|file| (file, BUNDLE.to_owned()))
-        .or_else(|e| match run.file(&kept, Access::Read) {
-            Ok(file) => Ok((file, format!("{kept} in /run"))),
-            Err(_) => Err(e),
-        })
-        .and_then(|(file, path)| {
-            mlem_sys::dir::read_at_most(&file, BUNDLE_LIMIT as usize).map(|bytes| (file, bytes, path))
-        });
+    let read = match trying {
+        Some(folder) => folder.file(TRY_BUNDLE, Access::Read).map(|file| (file, "mlem try's folder".to_owned())),
+        None => {
+            File::open(BUNDLE).map(|file| (file, BUNDLE.to_owned())).or_else(|e| match run.file(&kept, Access::Read) {
+                Ok(file) => Ok((file, format!("{kept} in /run"))),
+                Err(_) => Err(e),
+            })
+        }
+    };
+    let read = read.and_then(|(file, path)| {
+        mlem_sys::dir::read_at_most(&file, BUNDLE_LIMIT as usize).map(|bytes| (file, bytes, path))
+    });
     let none = || (Keymap::default(), Config::default(), Vec::new(), None, None);
     let (file, bytes, path) = match read {
         Ok(read) => read,
         Err(e) => {
-            warning!("no bundle at {BUNDLE}: {e}");
+            warning!("no bundle: {e}");
             return none();
         }
     };

@@ -27,7 +27,7 @@ use mlem_vm_camera::{Camera, Film, Picture};
 use crate::chain;
 use crate::lines::Lines;
 use crate::vm::{Running, Screen, Splash, Vm};
-use crate::{Gpu, TestArgs, setup, target_dir};
+use crate::{Gpu, TestArgs, root, setup, target_dir};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Scenario {
@@ -127,6 +127,11 @@ pub enum Scenario {
     Reboot,
     /// The same with a power-off, and "Powering off".
     Poweroff,
+    /// `mlem try rise` once the boot is over, as root in the real root: its
+    /// prompt on a VT of its own, "wrong" refused, any other passphrase
+    /// taken, and tty1 in front again in text mode at its end; then once
+    /// more, ended by Ctrl+Alt+Backspace.
+    Try,
 }
 
 impl Scenario {
@@ -147,6 +152,8 @@ impl Scenario {
             | Self::CatnipMismatch
             | Self::NoCatnip
             | Self::ModeChange => "plain",
+            // A theme by its folder, as one being made is tried.
+            Self::Try => "rise",
             _ => DEFAULT_THEME,
         }
     }
@@ -588,6 +595,23 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
             boot.agent_line(Duration::from_secs(60), |line| (line == "real-root").then_some(()))?;
             boot.note(&format!("`{}` typed on fr(latin9) unlocked the disk.", setup::SECOND_PASSPHRASE));
         }
+        Scenario::CapsLock if crate::vm::is_converted(&boot.theme) => {
+            // Plymouth's themes say it with a picture of their own, in their
+            // own colours: only the lights can be checked.
+            boot.keys(&["caps_lock"])?;
+            thread::sleep(Duration::from_millis(500));
+            boot.snap("caps-lock")?;
+            if !boot.caps_lock_lit()? {
+                bail!("Caps Lock is on, and no keyboard's light says so");
+            }
+            boot.keys(&["caps_lock"])?;
+            thread::sleep(Duration::from_millis(500));
+            if boot.caps_lock_lit()? {
+                bail!("Caps Lock is off, and a keyboard's light is still on");
+            }
+            boot.note("The lights followed Caps Lock, on and off; a converted theme's picture for it was not looked for (caps-lock.png).");
+            boot.unlock(setup::PASSPHRASE)?;
+        }
         Scenario::CapsLock => {
             boot.keys(&["caps_lock"])?;
             boot.screen(Duration::from_secs(5), "\"Caps Lock is on\"", |picture| count(picture, WARNING) > SOME)?;
@@ -789,6 +813,25 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
             ));
             boot.left()?;
         }
+        Scenario::Try => {
+            boot.unlock(setup::PASSPHRASE)?;
+            thread::sleep(Duration::from_secs(1));
+            boot.agent.send("release-quit")?;
+            let (_, released) =
+                boot.agent_line(Duration::from_secs(5), |line| (line == "quit-released").then_some(()))?;
+            // From here on, the console may be seen.
+            text_from = Some(released);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while boot.mlem_state()?.0 == "active" {
+                if Instant::now() > deadline {
+                    bail!("Mlem was still there 20 s after plymouth-quit.service was let go");
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+            boot.left()?;
+            boot.screen(Duration::from_secs(20), "a login prompt", |picture| count_console(picture) > SOME)?;
+            boot.try_out()?;
+        }
         Scenario::ToMrrp => {
             if !Path::new(MRRP_UNIT).exists() {
                 bail!("Mrrp is not installed on this computer ({MRRP_UNIT})");
@@ -868,6 +911,9 @@ fn script(scenario: Scenario, boot: &mut Boot, round: Round) -> Result<()> {
     }
     let film = boot.camera.as_ref().map(Camera::film).unwrap_or_default();
     match handed {
+        Some(_) if crate::vm::is_converted(&boot.theme) => boot.note(
+            "A converted Plymouth theme may draw in the console's colours, as spinner's logo does: the screen was not checked for text.",
+        ),
         Some(handed) => check_no_text(&film, handed, text_from, &mut boot.notes)?,
         None => boot.note("Catnip's hand-over is not in the serial log: the screen was not checked for text."),
     }
@@ -1205,8 +1251,15 @@ fn check_no_text(film: &Film, handed: Duration, until: Option<Duration>, notes: 
 }
 
 fn count(picture: &Picture, colour: Rgb) -> usize {
+    count_above(picture, colour, 1.0)
+}
+
+/// The same in the rows above `part` of the picture's height.
+fn count_above(picture: &Picture, colour: Rgb, part: f64) -> usize {
     let colour = [colour.0, colour.1, colour.2];
-    picture.rgb.as_chunks::<3>().0.iter().filter(|pixel| **pixel == colour).count()
+    let rows = (f64::from(picture.height) * part) as usize;
+    let end = (rows * picture.width as usize * 3).min(picture.rgb.len());
+    picture.rgb[..end].as_chunks::<3>().0.iter().filter(|pixel| **pixel == colour).count()
 }
 
 /// Pixels of the console's palette, black left out, where `picture`
@@ -1879,8 +1932,94 @@ impl Boot {
         match found {
             Some((_, _, Ok(ran))) => Ok(ran),
             Some((_, _, Err(error))) => bail!("plymouth could not be run: {error}"),
-            None => bail!("plymouth did not end within {} s", timeout.as_secs()),
+            None => bail!("run {id} did not end within {} s", timeout.as_secs()),
         }
+    }
+
+    /// `try`: `mlem try` with the run's theme, by its folder if the VM has
+    /// it, twice.
+    fn try_out(&mut self) -> Result<()> {
+        let folder = format!("/share/themes/{}", self.theme);
+        let theme = if root().join("themes").join(&self.theme).is_dir() { folder } else { self.theme.clone() };
+        let before = self.vt_in_front()?;
+        // A boot played to the end: "wrong" refused, then any passphrase.
+        let started = Instant::now();
+        let id = self.start_mlem(&["try", &theme])?;
+        // Above the line at the bottom that says how to end it.
+        self.screen(Duration::from_secs(30), "mlem try's prompt", |picture| count_above(picture, TEXT, 0.85) > SOME)?;
+        let prompt = started.elapsed();
+        self.snap("try")?;
+        let (number, mode) = self.vt_in_front()?;
+        if number < 8 || mode != "graphics" {
+            bail!("mlem try's prompt is on tty{number}, in {mode} mode: not a VT of its own from tty8 on");
+        }
+        self.type_text("wrong\n")?;
+        self.screen(Duration::from_secs(10), "\"Wrong passphrase\"", |picture| count(picture, ERROR) > SOME)?;
+        self.snap("try-wrong")?;
+        self.type_text("mlem\n")?;
+        let (status, printed) = self.ran(id, Duration::from_secs(60))?;
+        fs::write(self.running.dir.join("try.log"), &printed)?;
+        if status != 0 {
+            bail!("mlem try ended with {status}: {}", printed.trim());
+        }
+        let back = self.vt_in_front()?;
+        if back != before {
+            bail!(
+                "tty{} in {} mode was in front before mlem try, and tty{} in {} mode after",
+                before.0,
+                before.1,
+                back.0,
+                back.1
+            );
+        }
+        self.screen(Duration::from_secs(10), "tty1's login prompt again", |picture| count_console(picture) > SOME)?;
+        self.note(&format!(
+            "mlem try's prompt came {:.1} s after it was started, on tty{number}; \"wrong\" was refused, the next passphrase taken, and tty{} was in front again at its end.",
+            prompt.as_secs_f64(),
+            back.0
+        ));
+        // Ended at the prompt, where Backspace alone erases. Not before it is
+        // on tty8: the console's text has the same colour as the hint.
+        let id = self.start_mlem(&["try", &theme])?;
+        self.screen(Duration::from_secs(30), "mlem try's prompt", |picture| count_above(picture, TEXT, 0.85) > SOME)?;
+        let (number, _) = self.vt_in_front()?;
+        if number < 8 {
+            bail!("mlem try's second prompt is on tty{number}");
+        }
+        self.keys(&["ctrl", "alt", "backspace"])?;
+        // mlem try ends a mlemd that is stuck within 20 s.
+        let (status, printed) = self.ran(id, Duration::from_secs(40))?;
+        fs::write(self.running.dir.join("try.log"), &printed)?;
+        if status != 0 {
+            bail!("mlem try ended with {status} at Ctrl+Alt+Backspace: {}", printed.trim());
+        }
+        let back = self.vt_in_front()?;
+        if back != before {
+            bail!("tty{} was in front after Ctrl+Alt+Backspace, not tty{}", back.0, before.0);
+        }
+        self.note("Ctrl+Alt+Backspace ended a second mlem try, and tty1 came back.");
+        Ok(())
+    }
+
+    /// Runs the run's `mlem` in the VM; returns at once, with the run's number.
+    fn start_mlem(&mut self, arguments: &[&str]) -> Result<u32> {
+        let id = self.runs;
+        self.runs += 1;
+        self.agent.send(&format!("mlem {id}\t{}", arguments.join("\t")))?;
+        Ok(id)
+    }
+
+    /// The VT in front, and its mode.
+    fn vt_in_front(&mut self) -> Result<(u32, String)> {
+        let from = self.agent.all().len();
+        self.agent.send("vt")?;
+        let Some((_, _, said)) =
+            self.agent.wait_for(from, Duration::from_secs(5), |line| line.strip_prefix("vt ").map(str::to_owned))
+        else {
+            bail!("the agent did not say which VT is in front");
+        };
+        let (number, mode) = said.split_once(' ').unwrap_or((&said, ""));
+        Ok((number.parse().unwrap_or(0), mode.to_owned()))
     }
 
     fn plymouth(&mut self, arguments: &[&str]) -> Result<(i32, String)> {

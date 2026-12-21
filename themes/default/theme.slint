@@ -8,7 +8,8 @@ import { BridgeLogo, Messages, PromptCard, ProgressBar, Spinner, Style } from "@
 export component Splash inherits Window {
     // Behind everything: the bridge frame's colour, unless this says otherwise.
     in property <color> backdrop: Mlem.bridge.color;
-    in property <color> accent: #89b4fa;
+    // Bound, not copied in `init`, which runs before the options are set.
+    in-out property <color> accent <=> Style.accent;
     in property <bool> show-spinner: true;
     in property <length> spinner-size: 32px;
 
@@ -24,10 +25,6 @@ export component Splash inherits Window {
     // Below the picture if it fits there, as in the plain look.
     property <bool> card-below: root.has-logo && root.below-logo + root.card-height <= root.height - 2 * root.gap;
     property <bool> phase-says: Mlem.phase != Phase.boot;
-
-    init => {
-        Style.accent = root.accent;
-    }
 
     BridgeLogo {
         opacity: root.asking && !root.card-below && root.middle < root.logo-bottom ? 0 : 1;

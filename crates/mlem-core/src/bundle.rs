@@ -38,12 +38,16 @@ pub mod names {
     pub const COMPOSE: &str = "compose";
     /// The locale it is for, such as `fr_FR.UTF-8`.
     pub const COMPOSE_LOCALE: &str = "compose-locale";
+    /// The language of the theme's texts, as `/etc/locale.conf` names it
+    /// for messages: `fr_FR.UTF-8`. Without it, English (M6).
+    pub const LANGUAGE: &str = "language";
     /// Catnip's handoff pictures, decoded (`Picture::to_bundle`), each
     /// named by the SHA-256 of its file in hex after this.
     pub const HANDOFF: &str = "handoff/";
     /// A theme's files, by their paths in its folder after `themes/NAME/`:
-    /// those that `theme.toml` names, and the `.slint` files (M4). The
-    /// default theme is in the renderer, and has none.
+    /// those that `theme.toml` names, and the `.slint` files (M4); those of
+    /// the themes it extends, and the translations for [`LANGUAGE`] (M6).
+    /// The default theme is in the renderer, and has none.
     pub const THEMES: &str = "themes/";
     /// `/var/lib/mlem/state.toml` as `mlem save` left it: the earlier boots
     /// that progress is measured against (M5).

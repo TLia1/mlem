@@ -3,7 +3,7 @@
 //! needs besides: picture sequences, fonts, phases and transitions.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use toml::Spanned;
 use toml::de::DeValue;
@@ -35,9 +35,14 @@ pub const SLINT: (u32, u32) = (1, 19);
 /// How long the default entry takes.
 pub const FADE_MS: u32 = 400;
 
-/// The most a theme's files may take, all together: the renderer unpacks
-/// them into memory (docs/design/security.md, "The renderer").
+/// The most a theme's files may take, all together with those of the themes
+/// it extends: the renderer unpacks them into memory
+/// (docs/design/security.md, "The renderer").
 pub const MOST_BYTES: u64 = 48 << 20;
+
+/// How many themes a theme may extend, `extends` after `extends`, as in
+/// Catnip (docs/design/themes.md, "A theme on top of another").
+pub const MOST_PARENTS: usize = 8;
 
 /// What a theme says about itself.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,7 +53,8 @@ pub struct ThemeFile {
     pub edition: (u32, u32),
     /// The file that has the `Splash`.
     pub entry: String,
-    /// The theme it changes (M6). Read, and not yet followed.
+    /// The theme it changes: everything this file does not set comes from
+    /// that one (docs/design/themes.md, "A theme on top of another").
     pub extends: Option<String>,
     /// What it draws. The default theme draws the others.
     pub phases: Vec<Phase>,
@@ -68,7 +74,18 @@ pub struct ThemeFile {
     pub fonts: Vec<String>,
     pub entry_transition: Transition,
     pub farewell: Transition,
+    /// Which layer set each key that names files: 0 for the theme itself, 1
+    /// for the theme it extends, and so on. A file is in the folder of the
+    /// layer that names it, as in Catnip. The keys are `theme.entry`,
+    /// `fonts.files`, `defaults.NAME` and `sequences.NAME`; one that is
+    /// missing is the theme's own.
+    pub layers: BTreeMap<String, usize>,
 }
+
+/// The key of [`ThemeFile::layers`] for the entry.
+pub const ENTRY_KEY: &str = "theme.entry";
+/// The key of [`ThemeFile::layers`] for the fonts.
+pub const FONTS_KEY: &str = "fonts.files";
 
 /// How to prepare a picture. Done once for each size of output.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -136,6 +153,7 @@ impl Default for ThemeFile {
             fonts: Vec::new(),
             entry_transition: Transition::Fade(FADE_MS),
             farewell: Transition::Fade(0),
+            layers: BTreeMap::new(),
         }
     }
 }
@@ -159,6 +177,35 @@ impl ThemeFile {
     /// it is about, and is said.
     pub fn read(file: &Path, text: &str) -> (Self, Vec<Problem>) {
         let mut theme = Self::default();
+        let problems = theme.read_layer(file, text, 0);
+        (theme, problems)
+    }
+
+    /// Reads the files of a theme and of those it extends, `layers[0]` the
+    /// theme's own and the furthest last, as Catnip does: each over the one
+    /// before it, key by key and table by table. A list is replaced whole.
+    pub fn layered(layers: &[(PathBuf, String)]) -> (Self, Vec<Problem>) {
+        let mut theme = Self::default();
+        // What no layer sets is as the furthest has it, under which the
+        // defaults lie.
+        let furthest = layers.len().saturating_sub(1);
+        for key in [ENTRY_KEY, FONTS_KEY] {
+            theme.layers.insert(key.to_owned(), furthest);
+        }
+        let mut problems = Vec::new();
+        for (layer, (file, text)) in layers.iter().enumerate().rev() {
+            problems.extend(theme.read_layer(file, text, layer));
+        }
+        theme.layers.retain(|_, layer| *layer > 0);
+        (theme, problems)
+    }
+
+    /// Reads one layer over what is there. Whatever is wrong costs the key it
+    /// is about, and is said.
+    fn read_layer(&mut self, file: &Path, text: &str, layer: usize) -> Vec<Problem> {
+        let theme = self;
+        let before = (theme.entry.clone(), theme.fonts.clone(), theme.sequences.clone());
+        let mut named = Vec::new();
         let mut problems = read_file(file, text, |root| {
             root.section("theme", |s| {
                 s.read("name", &mut theme.name);
@@ -166,13 +213,17 @@ impl ThemeFile {
                 let mut edition = Edition(theme.edition);
                 s.read("slint", &mut edition);
                 theme.edition = edition.0;
-                s.read("entry", &mut theme.entry);
+                if s.read("entry", &mut theme.entry) {
+                    named.push(ENTRY_KEY.to_owned());
+                }
                 s.read("extends", &mut theme.extends);
                 s.read("phases", &mut theme.phases);
                 s.read("own_details", &mut theme.own_details);
             });
             root.entries("defaults", |_, name, value| {
-                theme.defaults.insert(normalised(name.get_ref()), Loose::read(value)?);
+                let name = normalised(name.get_ref());
+                theme.defaults.insert(name.clone(), Loose::read(value)?);
+                named.push(format!("defaults.{name}"));
                 Ok(())
             });
             root.tables("images", |name, s| {
@@ -184,27 +235,41 @@ impl ThemeFile {
                 s.read("blur", &mut recipe.blur);
             });
             root.tables("sequences", |name, s| {
-                let sequence = theme.sequences.entry(normalised(name)).or_default();
-                s.read("files", &mut sequence.files);
+                let name = normalised(name);
+                let sequence = theme.sequences.entry(name.clone()).or_default();
+                if s.read("files", &mut sequence.files) {
+                    named.push(format!("sequences.{name}"));
+                }
                 s.read("fps", &mut sequence.fps);
                 s.read("loop", &mut sequence.looping);
                 s.read("size", &mut sequence.size);
             });
-            root.section("fonts", |s| s.read("files", &mut theme.fonts));
+            root.section("fonts", |s| {
+                if s.read("files", &mut theme.fonts) {
+                    named.push(FONTS_KEY.to_owned());
+                }
+            });
             root.section("transitions", |s| {
                 s.read("entry", &mut theme.entry_transition);
                 s.read("farewell", &mut theme.farewell);
             });
         });
-        let mut wrong = |message: String| {
+        let mut wrong = |key: String, message: String| {
+            named.retain(|named| *named != key);
             problems.push(Problem { file: file.to_owned(), place: None, severity: Severity::Error, message });
         };
         if !is_inside(&theme.entry) || !theme.entry.ends_with(".slint") {
-            wrong(format!("theme.entry: {:?} is no .slint file in the theme's folder", theme.entry));
-            theme.entry = ThemeFile::default().entry;
+            wrong(
+                ENTRY_KEY.to_owned(),
+                format!("theme.entry: {:?} is no .slint file in the theme's folder", theme.entry),
+            );
+            theme.entry = before.0;
         }
-        for font in theme.fonts.extract_if(.., |font| !is_inside(font)) {
-            wrong(format!("fonts.files: {font:?} is not in the theme's folder"));
+        if theme.fonts.iter().any(|font| !is_inside(font)) {
+            for font in theme.fonts.iter().filter(|font| !is_inside(font)) {
+                wrong(FONTS_KEY.to_owned(), format!("fonts.files: {font:?} is not in the theme's folder"));
+            }
+            theme.fonts = before.1;
         }
         let outside: Vec<String> = theme
             .sequences
@@ -213,14 +278,24 @@ impl ThemeFile {
             .map(|(name, _)| name.clone())
             .collect();
         for name in outside {
-            wrong(format!("sequences.{name}: its files have to be in the theme's folder, at 1 fps or more"));
-            theme.sequences.remove(&name);
+            let message = format!("sequences.{name}: its files have to be in the theme's folder, at 1 fps or more");
+            wrong(format!("sequences.{name}"), message);
+            // What the layers below had, if it was right.
+            match before.2.get(&name) {
+                Some(sequence) => theme.sequences.insert(name, sequence.clone()),
+                None => theme.sequences.remove(&name),
+            };
         }
-        if theme.extends.is_some() {
-            let message = "theme.extends: this Mlem does not follow it yet: the theme is used as it is".to_owned();
-            problems.push(Problem { file: file.to_owned(), place: None, severity: Severity::Warning, message });
+        for key in named {
+            theme.layers.insert(key, layer);
         }
-        (theme, problems)
+        problems
+    }
+
+    /// The layer whose folder has the files that `key` names: see
+    /// [`Self::layers`].
+    pub fn layer_of(&self, key: &str) -> usize {
+        self.layers.get(key).copied().unwrap_or(0)
     }
 
     /// The files it names besides its `.slint` files: what `mlem bundle`
@@ -400,10 +475,74 @@ mod tests {
             "theme.toml: theme.entry: \"../x.slint\" is no .slint file in the theme's folder",
             "theme.toml: fonts.files: \"../a.ttf\" is not in the theme's folder",
             "theme.toml: sequences.spinner: its files have to be in the theme's folder, at 1 fps or more",
-            "theme.toml: theme.extends: this Mlem does not follow it yet: the theme is used as it is",
         ] {
             assert!(problems.iter().any(|problem| problem == expected), "{expected}\nin {problems:#?}");
         }
+    }
+
+    #[test]
+    fn layers_are_read_over_each_other_as_in_catnip() {
+        let layers = [
+            (
+                "/t/mine/theme.toml",
+                concat!(
+                    "[theme]\nname = \"Mine\"\nextends = \"rise\"\nphases = [\"boot\"]\n",
+                    "[defaults]\naccent = \"#ff0000\"\nlogo = \"logo.png\"\n",
+                    "[images]\nlogo = { size = 64 }\n",
+                    "[sequences]\npulse = { fps = 12 }\n",
+                ),
+            ),
+            (
+                "/t/rise/theme.toml",
+                concat!(
+                    "[theme]\nname = \"Rise\"\nentry = \"rise.slint\"\nextends = \"base\"\n",
+                    "[defaults]\nlogo = \"mark.png\"\nsize = 3\n",
+                    "[images]\nlogo = { size = 96, fit = \"contain\" }\n",
+                    "[sequences]\npulse = { files = \"pulse/*.png\", fps = 24 }\n",
+                    "[transitions]\nentry = \"own\"\n",
+                ),
+            ),
+            ("/t/base/theme.toml", "[theme]\nphases = [\"boot\", \"shutdown\"]\n[fonts]\nfiles = [\"a.ttf\"]\n"),
+        ]
+        .map(|(file, text)| (PathBuf::from(file), text.to_owned()));
+        let (theme, problems) = ThemeFile::layered(&layers);
+        assert_eq!(problems, []);
+        assert_eq!((theme.name.as_deref(), theme.entry.as_str()), (Some("Mine"), "rise.slint"));
+        assert_eq!(theme.extends.as_deref(), Some("rise"));
+        assert_eq!(theme.phases, [Phase::Boot], "a list is replaced whole");
+        assert_eq!(theme.entry_transition, Transition::Own);
+        assert_eq!(theme.defaults["logo"], Loose::Text("logo.png".into()));
+        assert_eq!(theme.defaults["size"], Loose::Number(3.0));
+        assert_eq!(theme.images["logo"], Recipe { size: Some(64), fit: Some(Fit::Contain), ..Recipe::default() });
+        let pulse = Sequence { files: "pulse/*.png".into(), fps: 12, ..Sequence::default() };
+        assert_eq!(theme.sequences["pulse"], pulse, "key by key");
+        assert_eq!(theme.fonts, ["a.ttf"]);
+        // Each file is in the folder of the layer that names it.
+        let layers: Vec<_> = ["theme.entry", "defaults.logo", "defaults.size", "sequences.pulse", "fonts.files"]
+            .iter()
+            .map(|key| theme.layer_of(key))
+            .collect();
+        assert_eq!(layers, [1, 0, 1, 1, 2]);
+        // What nobody sets is the furthest layer's.
+        let two = [layers_of("[theme]\nextends = \"x\"\n"), layers_of("")];
+        assert_eq!(ThemeFile::layered(&two).0.layer_of(ENTRY_KEY), 1);
+        assert_eq!(ThemeFile::layered(&two[..1]).0.layer_of(ENTRY_KEY), 0);
+    }
+
+    fn layers_of(text: &str) -> (PathBuf, String) {
+        (PathBuf::from("/t/theme.toml"), text.to_owned())
+    }
+
+    #[test]
+    fn a_wrong_key_in_a_layer_keeps_what_is_below() {
+        let layers = [
+            layers_of("[theme]\nentry = \"../x.slint\"\n[fonts]\nfiles = [\"/a.ttf\"]\n"),
+            layers_of("[theme]\nentry = \"own.slint\"\n[fonts]\nfiles = [\"b.ttf\"]\n"),
+        ];
+        let (theme, problems) = ThemeFile::layered(&layers);
+        assert_eq!((theme.entry.as_str(), theme.layer_of(ENTRY_KEY)), ("own.slint", 1));
+        assert_eq!((theme.fonts.as_slice(), theme.layer_of(FONTS_KEY)), (&["b.ttf".to_owned()][..], 1));
+        assert_eq!(problems.len(), 2, "{problems:?}");
     }
 
     #[test]

@@ -15,9 +15,10 @@ use std::path::{Path, PathBuf};
 use mlem_core::bundle::{self, names};
 use std::collections::BTreeMap;
 
-use mlem_core::config::theme::{self, ThemeFile};
+use mlem_core::config::theme;
 use mlem_core::config::{Loose, Problem, Severity};
 use mlem_core::env_file;
+use mlem_core::locale::Locale;
 use mlem_core::renderer::OsRelease;
 use mlem_theme::{Source, Theme};
 use xkbcommon::xkb::{self, compose};
@@ -59,8 +60,24 @@ pub struct Catnip {
 /// Makes the bundle from the settings in `root`/etc, with the keymaps and
 /// Compose tables of this system, and Catnip's handoff pictures.
 pub fn make(root: &Path, catnip: &Catnip) -> Made {
+    make_with(root, catnip, None)
+}
+
+/// A theme that takes the place of `splash.theme`, for `mlem try`: its
+/// name, and its folder if it is not where themes are installed.
+#[derive(Debug, Clone)]
+pub struct Instead {
+    pub name: String,
+    pub folder: Option<PathBuf>,
+}
+
+/// The same, with `instead` as the theme.
+pub fn make_with(root: &Path, catnip: &Catnip, instead: Option<&Instead>) -> Made {
     let mut notes = Vec::new();
-    let (config, problems) = crate::settings::load(root);
+    let (mut config, problems) = crate::settings::load(root);
+    if let Some(instead) = instead {
+        config.splash.theme.clone_from(&instead.name);
+    }
     for problem in &problems {
         notes.push(problem.in_full());
     }
@@ -87,7 +104,8 @@ pub fn make(root: &Path, catnip: &Catnip) -> Made {
         None
     });
 
-    let locale = locale(&fs::read_to_string(root.join("etc/locale.conf")).unwrap_or_default());
+    let locale_conf = fs::read_to_string(root.join("etc/locale.conf")).unwrap_or_default();
+    let locale = locale(&locale_conf);
     let with_multi_key = keymap.as_ref().is_some_and(|text| text.contains("Multi_key"));
     let compose = compose_table(Path::new(X11_LOCALE), &locale, with_multi_key, &mut notes);
     let compose = compose.filter(|(table, locale)| {
@@ -111,7 +129,11 @@ pub fn make(root: &Path, catnip: &Catnip) -> Made {
         Vec::new()
     };
 
-    let theme_files = theme_files(root, &config.splash.theme, &config.theme_options, &mut notes);
+    // The theme's texts: as for messages, whatever the Compose table's is.
+    let language = Locale::name_in(&locale_conf).filter(|name| !Locale::from_name(name).tags().is_empty());
+    let speaking = language.as_deref().map(Locale::from_name).unwrap_or_default();
+    let folder = instead.and_then(|instead| instead.folder.as_deref());
+    let theme_files = theme_files(root, &config.splash.theme, folder, &config.theme_options, &speaking, &mut notes);
     let state = state(root, &config.splash.theme, &mut notes);
 
     let mut entries: Vec<(&str, &[u8])> = vec![(names::SETTINGS, settings.as_bytes())];
@@ -139,6 +161,10 @@ pub fn make(root: &Path, catnip: &Catnip) -> Made {
         entries.push((names::COMPOSE_LOCALE, locale.as_bytes()));
         notes.push(format!("Compose: {locale}, {} KiB", table.len() / 1024));
     }
+    if let Some(language) = &language {
+        entries.push((names::LANGUAGE, language.as_bytes()));
+        notes.push(format!("language: {language}"));
+    }
     Made { bytes: bundle::write(&entries), notes }
 }
 
@@ -160,36 +186,38 @@ fn state(root: &Path, theme: &str, notes: &mut Vec<String>) -> Option<String> {
     }
 }
 
-/// The files of the theme the settings name, each as
-/// `themes/NAME/PATH`. None for the default theme, which is part of the
-/// renderer, nor for the plain look. A theme that cannot be found, or is
-/// too large, is left out, and `mlemd` shows the default one.
+/// The files of the theme the settings name, and of those it extends, each
+/// as `themes/NAME/PATH` (docs/design/themes.md, "A theme on top of
+/// another"). None for the default theme, which is part of the renderer,
+/// nor for the plain look. A theme that cannot be found, or is too large,
+/// is left out, and `mlemd` shows the default one.
 fn theme_files(
     root: &Path,
     name: &str,
+    folder: Option<&Path>,
     options: &BTreeMap<String, Loose>,
+    language: &Locale,
     notes: &mut Vec<String>,
 ) -> Vec<(String, Vec<u8>)> {
     if name == theme::DEFAULT || name == theme::PLAIN {
         notes.push(format!("theme: {name}"));
         return Vec::new();
     }
-    let found = theme::THEMES
-        .iter()
-        .map(|folder| root.join(folder.trim_start_matches('/')).join(name))
-        .find(|folder| folder.is_dir());
-    let Some(folder) = found else {
+    let places: Vec<PathBuf> = theme::THEMES.iter().map(|folder| root.join(folder.trim_start_matches('/'))).collect();
+    let found = || places.iter().map(|place| place.join(name)).find(|folder| folder.is_dir());
+    let Some(folder) = folder.map(Path::to_owned).or_else(found) else {
         notes.push(format!("there is no theme {name:?} in {}: the default theme is shown", theme::THEMES.join(" or ")));
         return Vec::new();
     };
-    let (file, _) = ThemeFile::load(&folder);
-    if !folder.join(&file.entry).is_file() {
-        notes.push(format!("theme {name}: there is no {}: the default theme is shown", file.entry));
+    let source = Source::at_among(&folder, &places).named(name).speaking(language);
+    if !source.entry().is_file() && source.unusable().is_none() {
+        notes.push(format!("theme {name}: there is no {}: the default theme is shown", source.file().entry));
         return Vec::new();
     }
+    let layers = source.layers().to_vec();
     // Compiled as the renderer will: one that does not compile stays out.
     // Which options fit is only known when it is shown, by the renderer.
-    match Theme::load(Source::at(&folder).named(name), options, OsRelease::default()) {
+    match Theme::load(source, options, OsRelease::default()) {
         Ok(theme) => notes.extend(theme.problems().iter().map(Problem::in_full)),
         Err(problems) => {
             notes.extend(problems.iter().map(Problem::in_full));
@@ -199,9 +227,13 @@ fn theme_files(
     }
     let mut files = Vec::new();
     let mut total = 0;
-    if let Err(e) = gather(&folder, Path::new(""), &mut files, &mut total) {
-        notes.push(format!("theme {name}: {e}: the default theme is shown"));
-        return Vec::new();
+    for layer in layers.iter().filter(|layer| !layer.is_built_in()) {
+        let mut own = Vec::new();
+        if let Err(e) = gather(&layer.folder, Path::new(""), &mut own, &mut total) {
+            notes.push(format!("theme {}: {e}: the default theme is shown", layer.name));
+            return Vec::new();
+        }
+        files.extend(own.into_iter().map(|(path, bytes)| (format!("{}{}/{path}", names::THEMES, layer.name), bytes)));
     }
     if total > theme::MOST_BYTES {
         notes.push(format!(
@@ -211,8 +243,10 @@ fn theme_files(
         ));
         return Vec::new();
     }
-    notes.push(format!("theme: {name}, {} files, {} KiB", files.len(), total / 1024));
-    files.into_iter().map(|(path, bytes)| (format!("{}{name}/{path}", names::THEMES), bytes)).collect()
+    let extends: Vec<&str> = layers[1..].iter().map(|layer| layer.name.as_str()).collect();
+    let extends = if extends.is_empty() { String::new() } else { format!(", extending {}", extends.join(", ")) };
+    notes.push(format!("theme: {name}{extends}, {} files, {} KiB", files.len(), total / 1024));
+    files
 }
 
 /// Every file under `folder`/`path`, but hidden ones and the gallery's
@@ -421,17 +455,51 @@ mod tests {
         let mut notes = Vec::new();
         fs::write(folder.join("rise.slint"), "export component Splash inherits Window {}").unwrap();
         let options = BTreeMap::new();
-        let files = theme_files(&root, "rise", &options, &mut notes);
+        let files = theme_files(&root, "rise", None, &options, &Locale::default(), &mut notes);
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["themes/rise/pulse/00.png", "themes/rise/rise.slint", "themes/rise/theme.toml"]);
-        assert!(theme_files(&root, "default", &options, &mut notes).is_empty(), "the default theme is in the renderer");
-        assert!(theme_files(&root, "gone", &options, &mut notes).is_empty());
+        assert!(
+            theme_files(&root, "default", None, &options, &Locale::default(), &mut notes).is_empty(),
+            "the default theme is in the renderer"
+        );
+        assert!(theme_files(&root, "gone", None, &options, &Locale::default(), &mut notes).is_empty());
         assert!(notes.iter().any(|note| note.contains("there is no theme \"gone\"")), "{notes:?}");
         fs::write(folder.join("rise.slint"), "export component Splash inherits Window { x }").unwrap();
-        assert!(theme_files(&root, "rise", &options, &mut notes).is_empty(), "it does not compile");
+        assert!(
+            theme_files(&root, "rise", None, &options, &Locale::default(), &mut notes).is_empty(),
+            "it does not compile"
+        );
         assert!(notes.iter().any(|note| note.contains("rise.slint:1:")), "{notes:?}");
+        fs::write(folder.join("rise.slint"), "export component Splash inherits Window {}").unwrap();
+        // A theme on top of it, in the administrator's folder, takes it along.
+        let mine = root.join("etc/mlem/themes/mine");
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("theme.toml"), "[theme]\nextends = \"rise\"\n").unwrap();
+        fs::write(mine.join("logo.png"), [4]).unwrap();
+        let files = theme_files(&root, "mine", None, &options, &Locale::default(), &mut notes);
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "themes/mine/logo.png",
+                "themes/mine/theme.toml",
+                "themes/rise/pulse/00.png",
+                "themes/rise/rise.slint",
+                "themes/rise/theme.toml",
+            ]
+        );
+        assert!(notes.iter().any(|note| note.starts_with("theme: mine, extending rise, 5 files")), "{notes:?}");
+        fs::write(mine.join("theme.toml"), "[theme]\nextends = \"gone\"\n").unwrap();
+        assert!(
+            theme_files(&root, "mine", None, &options, &Locale::default(), &mut notes).is_empty(),
+            "what it extends is missing"
+        );
+        assert!(notes.iter().any(|note| note.contains("there is no theme \"gone\"")), "{notes:?}");
         fs::remove_file(folder.join("rise.slint")).unwrap();
-        assert!(theme_files(&root, "rise", &options, &mut notes).is_empty(), "no entry, no theme");
+        assert!(
+            theme_files(&root, "rise", None, &options, &Locale::default(), &mut notes).is_empty(),
+            "no entry, no theme"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -497,11 +565,17 @@ mod tests {
         assert_eq!(entry(names::LAYOUTS).as_deref(), Some("fr,us"), "{:?}", made.notes);
         assert_eq!(entry(names::SETTINGS), Some(mlem_core::config::Config::default().to_toml()));
         assert!(entry(names::KEYMAP).is_some_and(|keymap| keymap.contains("xkb_keymap")));
+        assert_eq!(entry(names::LANGUAGE).as_deref(), Some("fr_FR.UTF-8"));
         if Path::new(X11_LOCALE).join("compose.dir").exists() {
             assert_eq!(entry(names::COMPOSE_LOCALE).as_deref(), Some("fr_FR.UTF-8"));
             let compose = entry(names::COMPOSE).unwrap();
             assert!(compose.contains("<dead_circumflex> <e>") && !compose.contains("<Multi_key>"));
         }
+        // In English, the theme's texts stay as they are.
+        fs::write(root.join("etc/locale.conf"), "LANG=C.UTF-8\nLC_MESSAGES=C\n").unwrap();
+        let made = make(&root, &Catnip { catnipctl: "/nonexistent/catnipctl".into(), esp: None });
+        let index = bundle::Index::parse(&made.bytes, made.bytes.len() as u64).unwrap();
+        assert!(index.get(names::LANGUAGE).is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 }

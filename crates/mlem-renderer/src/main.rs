@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use i_slint_common as _;
 use mlem_core::config::{Loose, summary};
+use mlem_core::locale::Locale;
 use mlem_core::renderer::{
     self, BUNDLE_FD, FromRenderer, Hello, MAX_LEN, MAX_OUTPUTS, OsRelease, Output, SOCKET_FD, ToRenderer, VERSION, View,
 };
@@ -78,9 +79,11 @@ fn run() -> Result<(), String> {
         return Err(format!("mlemd speaks version {} of the messages, and this is version {VERSION}", hello.version));
     }
     let started = Instant::now();
-    let folder = sandbox::enter(bundle, &hello.theme).map_err(|e| format!("no sandbox: {e}"))?;
-    let source = match &folder {
-        Some(folder) => Source::at(folder).named(&hello.theme),
+    let unpacked = sandbox::enter(bundle, &hello.theme).map_err(|e| format!("no sandbox: {e}"))?;
+    let language = Locale::from_name(&unpacked.language);
+    let source = match &unpacked.folder {
+        // What it extends is beside it, and nowhere else.
+        Some(folder) => Source::at_among(folder, &[]).named(&hello.theme),
         None => {
             if hello.theme != mlem_core::config::theme::DEFAULT {
                 let said =
@@ -89,12 +92,13 @@ fn run() -> Result<(), String> {
             }
             Source::built_in()
         }
-    };
+    }
+    .speaking(&language);
     let (fonts, problems) = Theme::font_files(&source);
     link.problems(&problems);
     Fonts::new(fonts).install().map_err(|e| format!("the fonts: {e}"))?;
     let windows = Windows::install().map_err(|e| format!("no platform: {e}"))?;
-    let theme = load(source, &hello, &mut link)?;
+    let theme = load(source, &hello, &language, &mut link)?;
     sandbox::allow_only().map_err(|e| format!("no list of system calls: {e}"))?;
     log(6, &format!("{} loaded in {} ms", theme.source().name(), started.elapsed().as_millis()));
     let (show_after, gpu_wait) = if hello.entry { (hello.show_after_ms, hello.gpu_wait_ms) } else { (0, 0) };
@@ -104,6 +108,7 @@ fn run() -> Result<(), String> {
         details: None,
         fallback: None,
         os: hello.os.clone(),
+        language,
         theme,
         screens: Vec::new(),
         view: View::default(),
@@ -117,7 +122,7 @@ fn run() -> Result<(), String> {
 }
 
 /// The theme, or the built-in one if it is broken. Its problems go to mlemd.
-fn load(source: Source, hello: &Hello, link: &mut Link) -> Result<Theme, String> {
+fn load(source: Source, hello: &Hello, language: &Locale, link: &mut Link) -> Result<Theme, String> {
     let options: BTreeMap<_, _> = hello.options.iter().cloned().collect();
     let name = source.name().to_owned();
     match Theme::load(source, &options, hello.os.clone()) {
@@ -125,7 +130,7 @@ fn load(source: Source, hello: &Hello, link: &mut Link) -> Result<Theme, String>
         Err(problems) => {
             link.problems(&problems);
             link.send(&FromRenderer::Problem(format!("{name} is broken, the default theme takes its place")));
-            Theme::load(Source::built_in(), &BTreeMap::new(), hello.os.clone())
+            Theme::load(Source::built_in().speaking(language), &BTreeMap::new(), hello.os.clone())
                 .map_err(|problems| summary(&problems).unwrap_or_default())
         }
     }
@@ -225,6 +230,8 @@ struct Renderer {
     details: Option<Theme>,
     fallback: Option<Theme>,
     os: OsRelease,
+    /// What the details view and the default theme speak too.
+    language: Locale,
     theme: Theme,
     screens: Vec<Drawing>,
     view: View,
@@ -417,7 +424,7 @@ impl Renderer {
         if slot.is_none() {
             let started = Instant::now();
             let name = source.name().to_owned();
-            match Theme::load(source, &options, self.os.clone()) {
+            match Theme::load(source.speaking(&self.language), &options, self.os.clone()) {
                 Ok(theme) => {
                     log(6, &format!("{name} loaded in {} ms", started.elapsed().as_millis()));
                     self.link.problems(&theme.problems());

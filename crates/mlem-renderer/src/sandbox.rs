@@ -17,6 +17,7 @@ use landlock::{
     path_beneath_rules,
 };
 use mlem_core::bundle::{INDEX_LIMIT, Index, names};
+use mlem_core::config::is_theme_name;
 use mlem_core::config::theme::is_inside;
 use mlem_sys::filter::{self, Call};
 use mlem_sys::sandbox;
@@ -124,26 +125,36 @@ const OLD_CALLS: &[Call] = &[];
 /// what it does not know.
 const NEWEST: ABI = ABI::V6;
 
+/// What the renderer takes from the bundle.
+pub struct Unpacked {
+    /// The theme's folder; None for the built-in theme.
+    pub folder: Option<PathBuf>,
+    /// The language of its texts, as `/etc/locale.conf` names it. Empty for
+    /// English.
+    pub language: String,
+}
+
 /// Unpacks the theme `name` from the bundle, if it has it, and closes the
-/// sandbox around it. Returns its folder; None for the built-in theme.
-/// Without a way to unpack it, the built-in theme is used: a theme of its
-/// own is not worth a renderer without a sandbox.
-pub fn enter(bundle: File, name: &str) -> io::Result<Option<PathBuf>> {
+/// sandbox around it. Without a way to unpack it, the built-in theme is
+/// used: a theme of its own is not worth a renderer without a sandbox.
+pub fn enter(bundle: File, name: &str) -> io::Result<Unpacked> {
     sandbox::own_mounts()?;
     sandbox::mount_tmpfs(MOUNT, MOST_BYTES as usize + (1 << 20))?;
-    let folder = unpack(&bundle, name)?;
+    let unpacked = unpack(&bundle, name)?;
+    let folder = unpacked.folder.as_ref();
     drop(bundle);
     sandbox::read_only(MOUNT)?;
     if sandbox::is_root() {
         sandbox::become_user(sandbox::RENDERER_ID)?;
     }
-    match restrict(folder.as_deref()) {
+    // The theme's own folder and those of the themes it extends, beside it.
+    match restrict(folder.as_ref().map(|_| Path::new(THEMES))) {
         Ok(RulesetStatus::FullyEnforced) => {}
         Ok(RulesetStatus::PartiallyEnforced) => crate::log(4, "this kernel knows only a part of landlock"),
         Ok(RulesetStatus::NotEnforced) => crate::log(4, "this kernel has no landlock: files are not restricted"),
         Err(e) => crate::log(4, &format!("landlock failed: {e}")),
     }
-    Ok(folder)
+    Ok(unpacked)
 }
 
 /// The list of system calls. After the theme is loaded, before its first
@@ -152,33 +163,34 @@ pub fn allow_only() -> io::Result<()> {
     filter::allow_only(&[CALLS, OLD_CALLS].concat())
 }
 
-/// Writes the theme's entries of the bundle into the `tmpfs`.
-fn unpack(bundle: &File, name: &str) -> io::Result<Option<PathBuf>> {
+/// Writes the theme's entries of the bundle into the `tmpfs`, with those of
+/// the themes it extends beside it, and reads the language.
+fn unpack(bundle: &File, name: &str) -> io::Result<Unpacked> {
     let size = bundle.metadata()?.len();
-    // mlemd found no bundle: the theme is the built-in one.
+    // mlemd found no bundle: the theme is the built-in one, in English.
     if size == 0 {
-        return Ok(None);
+        return Ok(Unpacked { folder: None, language: String::new() });
     }
     let mut head = vec![0; INDEX_LIMIT.min(size as usize)];
     bundle.read_exact_at(&mut head, 0)?;
     let index = Index::parse(&head, size).map_err(|problem| io::Error::other(problem.to_string()))?;
-    let prefix = format!("{}{name}/", names::THEMES);
-    let entries: Vec<_> = index.entries.iter().filter(|entry| entry.name.starts_with(&prefix)).collect();
-    if entries.is_empty() {
-        return Ok(None);
+    let language = language(bundle, &index)?;
+    let own = format!("{}{name}/", names::THEMES);
+    if !index.entries.iter().any(|entry| entry.name.starts_with(&own)) {
+        return Ok(Unpacked { folder: None, language });
     }
+    let entries: Vec<_> = index.entries.iter().filter(|entry| entry.name.starts_with(names::THEMES)).collect();
     let total: u64 = entries.iter().map(|entry| entry.length).sum();
     if total > MOST_BYTES {
         return Err(io::Error::other(format!("the theme is larger than {} MB", MOST_BYTES >> 20)));
     }
-    let folder = Path::new(THEMES).join(name);
-    fs::create_dir_all(&folder)?;
     for entry in entries {
-        let path = &entry.name[prefix.len()..];
-        if !is_inside(path) {
-            return Err(io::Error::other(format!("{:?} is not in the theme's folder", entry.name)));
+        let path = &entry.name[names::THEMES.len()..];
+        let is_named = path.split_once('/').is_some_and(|(theme, _)| is_theme_name(theme));
+        if !is_inside(path) || !is_named {
+            return Err(io::Error::other(format!("{:?} is not in a theme's folder", entry.name)));
         }
-        let target = folder.join(path);
+        let target = Path::new(THEMES).join(path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -186,7 +198,20 @@ fn unpack(bundle: &File, name: &str) -> io::Result<Option<PathBuf>> {
         bundle.read_exact_at(&mut data, entry.offset)?;
         fs::write(target, data)?;
     }
-    Ok(Some(folder))
+    Ok(Unpacked { folder: Some(Path::new(THEMES).join(name)), language })
+}
+
+/// The bundle's language, as `/etc/locale.conf` names it. Empty without one.
+fn language(bundle: &File, index: &Index) -> io::Result<String> {
+    match index.entries.iter().find(|entry| entry.name == names::LANGUAGE) {
+        // A name such as `fr_FR.UTF-8`: anything longer is not one.
+        Some(entry) if entry.length <= 64 => {
+            let mut data = vec![0; entry.length as usize];
+            bundle.read_exact_at(&mut data, entry.offset)?;
+            Ok(String::from_utf8(data).unwrap_or_default())
+        }
+        _ => Ok(String::new()),
+    }
 }
 
 fn restrict(theme: Option<&Path>) -> Result<RulesetStatus, RulesetError> {
@@ -242,6 +267,21 @@ mod tests {
         });
         inside.join().unwrap();
         fs::remove_dir_all(theme).unwrap();
+    }
+
+    #[test]
+    fn the_language_comes_from_the_bundle() {
+        let file = std::env::temp_dir().join(format!("mlem-renderer-bundle-{}", std::process::id()));
+        let read = |entries: &[(&str, &[u8])]| {
+            let bytes = mlem_core::bundle::write(entries);
+            fs::write(&file, &bytes).unwrap();
+            let index = Index::parse(&bytes, bytes.len() as u64).unwrap();
+            language(&File::open(&file).unwrap(), &index).unwrap()
+        };
+        assert_eq!(read(&[(names::SETTINGS, b""), (names::LANGUAGE, b"fr_FR.UTF-8")]), "fr_FR.UTF-8");
+        assert_eq!(read(&[(names::SETTINGS, b"")]), "");
+        assert_eq!(read(&[(names::LANGUAGE, &[b'x'; 65])]), "", "no language has such a name");
+        fs::remove_file(&file).unwrap();
     }
 
     #[test]

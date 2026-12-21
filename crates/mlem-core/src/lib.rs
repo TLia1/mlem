@@ -20,6 +20,7 @@ pub mod config;
 pub mod env_file;
 pub mod handoff;
 pub mod kmsg;
+pub mod locale;
 pub mod picture;
 pub mod plain;
 pub mod plymouth;
