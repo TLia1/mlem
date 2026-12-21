@@ -234,6 +234,15 @@ fn every_installed_two_step_theme_converts_and_runs() {
         assert_eq!(theme.problems(), [], "{name}");
         converted_any = true;
     }
-    assert!(converted_any, "Plymouth is installed, with no two-step theme");
     fs::remove_dir_all(&folder).unwrap();
+    // Ubuntu's runners have Plymouth with only its text themes, and a
+    // `spinner` folder with nothing but Ubuntu's watermark in it: the theme
+    // is another package. Upstream's spinner is a two-step theme on every
+    // distribution, so with its file here, nothing converted means none was
+    // recognised.
+    let spinner = Path::new(PLYMOUTH_THEMES).join("spinner/spinner.plymouth").is_file();
+    assert!(converted_any || !spinner, "spinner is installed, and no two-step theme was found");
+    if !converted_any {
+        eprintln!("Plymouth is here with no two-step theme, so nothing is tested");
+    }
 }
