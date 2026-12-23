@@ -2,7 +2,7 @@
 
 Nine milestones lead from an empty workspace to 1.0. Each one ends in something you can use, and its gate is the definition of done. Mlem unlocks a disk from M1 and replaces Plymouth on the laptop at M7.
 
-**M0 to M6 are done in the VM, and M7 is built**: the package, `mlem doctor`, `mlem log`, `mlem apply`, the hardware checklist and the users' documents. What is left of M7 is on the laptop: installing it, going through the [checklist](../hardware.md), and two weeks with Mlem as its only splash. The laptop's answers to the driver questions come with that; neither GDM nor SDDM has been tried, since neither is installed where the VM runs. The version is 1.0.0, and a tag makes a release ([Packaging](packaging.md#releases)), but the rest of M8 is still to do. [Milestones](milestones.md) has the steps of each one.
+**M0 to M6 are done in the VM, and M7 is built**: the package, `mlem doctor`, `mlem log`, `mlem apply`, the hardware checklist and the users' documents. What is left of M7 is on the laptop: installing it, going through the [checklist](../hardware.md), and two weeks with Mlem as its only splash. The laptop's answers to the driver questions come with that; neither GDM nor SDDM has been tried, since neither is installed where the VM runs. The version is 1.0.1, and a tag makes a release ([Packaging](packaging.md#releases)), but the rest of M8 is still to do. [Milestones](milestones.md) has the steps of each one.
 
 | Milestone | Scope | Gate |
 | --- | --- | --- |

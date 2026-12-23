@@ -13,7 +13,7 @@ The rule is that there is always a way to unlock the disk. Each layer has a simp
 | A password request and no renderer within 300 ms | The plain look shows it |
 | No DRM device at all | No splash. systemd's console agent asks, on the console |
 | The real GPU never comes | Mlem stays on `simpledrm`. After `gpu_wait`, it animates there too |
-| A lit output refuses Mlem's commit without a mode-set | That output keeps what it shows, the others go on, the journal says why |
+| A lit output refuses Mlem's commit without a mode-set | It gets one, in the same mode: a black moment, then the splash. If it refuses that too, it keeps what it shows, the others go on, the journal says why |
 | `CatnipHandoff` is missing, wrong or about another mode | The BGRT, then the theme's colour |
 | `mlemd` crashes | The keyboard grab ends with it. `ExecStopPost=` puts the VT back in text mode, and systemd's console agent is there |
 | `mlemd` hangs | systemd's watchdog kills it after 10 s, and the same follows |

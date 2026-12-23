@@ -85,7 +85,7 @@ Events are things like a card that appeared or went away, an output found lit, t
 
 Property tests feed it events in any order and check what must always hold:
 
-- An output that was lit when Mlem found it is never switched off and never given a mode-set while Mlem holds it.
+- An output that was lit when Mlem found it is never switched off while Mlem holds it, and given a mode-set only if its driver takes no frame without one.
 - The first frame Mlem commits to an output equals the bridge frame, or is a later frame of the theme's entry that starts from it.
 - While a password request is open, it is shown on at least one lit output, or Mlem has let go of the display and systemd's console agent can answer.
 - After `deactivate`, no action touches a card or a VT until `reactivate`.

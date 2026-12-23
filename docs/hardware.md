@@ -62,4 +62,4 @@ The laptop's root is not encrypted, so 1 and 2 are tested there with [a second d
 
 What a machine has needed, so that the next one like it is quick to diagnose: the machine, what went wrong, and what has helped.
 
-*(None yet.)*
+- **HP Victus 15-fa1xxx, Intel panel (`i915`), Mlem 1.0.0**: the panel showed the firmware's logo until the login screen, and no theme. `mlem log` said "no frame: it would need a mode-set, and it is lit". `i915` takes no first frame there without a mode-set, and Mlem now gives it one ([What the laptop found](design/handoff.md#what-the-laptop-found)). `i915` also takes 4 s to load, looking for a second panel that is not there. Until then the screen has what Catnip left, so `display.handoff = "image"` in `catnip.toml` puts the theme's picture there.

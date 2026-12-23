@@ -89,7 +89,7 @@ What the screen shows during the takeover is up to the driver. What is expected,
 
 | Driver | When it takes over |
 | --- | --- |
-| `i915`, `xe` | Reads the firmware's configuration and goes on showing the same memory. The picture stays |
+| `i915`, `xe` | Reads the firmware's configuration and goes on showing the same memory. The picture stays, but the first frame of anybody else may need a mode-set: [What the laptop found](#what-the-laptop-found) |
 | `amdgpu` | Keeps the picture on newer display hardware, otherwise sets a mode |
 | `virtio-gpu`, `bochs`, `qxl` (the test VM) | Keep the picture themselves. The kernel's fbdev client then shows its own black framebuffer, at the monitor's preferred mode *(VM)* |
 | `nouveau`, `nvidia-drm` | Set a mode. One black moment, which Mlem cannot prevent |
@@ -133,11 +133,19 @@ With Catnip's handoff frame, the bridge frame and the scenarios of M3 *(VM)*:
 - **Mrrp waits 2 s for `deactivate`'s answer.** Then it kills `plymouth-start.service`, which Mlem is not, starts its greeter anyway, and never says `quit`. Mlem, which answered a millisecond late, stays deactivated, holding nothing, until `mlem-quit-late.service` ends it (rule 9). Whether Mrrp should say `quit` all the same is Mrrp's to decide.
 - **The firmware's logo has colours of the console's palette.** A check for console text has to leave out the pixels of the bridge frame, or it finds text in the logo.
 
+### What the laptop found
+
+Mlem 1.0.0 as the laptop's boot splash, an Intel panel on `i915` and a monitor on `nvidia-drm` *(laptop)*:
+
+- **`i915` keeps the firmware's picture, and refuses the first frame that comes after it without a mode-set** (`EINVAL`), in each of four boots. At shutdown, once Mrrp and the desktop have lit the same panel themselves, it takes the same commit without one. Rule 1 was "never" until then: the panel showed the firmware's logo until the login screen, and would have shown it instead of a prompt. The design had said what to do if the answer was no ([What has to be tried first](README.md#what-has-to-be-tried-first)), and rule 1 now does it.
+- **A dark monitor beside a lit panel got the panel's mode**, 1920x1080 on a monitor of 2560x1440, because the size that `simpledrm` had was kept for every dark output. Mrrp then set the monitor's own mode 2 s later. The size is now kept only while no output of a real driver is lit; after that, rule 4 holds.
+- **`i915` takes 4 s to load** there, since the firmware's tables name a second panel that is not there. `simpledrm` is gone from the first moment of it, and nobody can draw until its end: what Catnip left is what is seen.
+
 ## Rules
 
 Each rule comes from a failure known from Plymouth, Mrrp or Catnip, or from the kernel's code. M3's scenarios test every one of them.
 
-1. **Never give a lit output a mode-set.** Every first commit to an output is tried with `TEST_ONLY` and without `ALLOW_MODESET`. If that fails, the output keeps what it shows, and the log says why. `simpledrm` is the exception: its CRTC can be off while the firmware's picture is on screen, and a mode-set there changes nothing ([What M0 found](#what-m0-found)).
+1. **Give a lit output a mode-set only if its driver takes no frame without one.** Every first commit to an output is tried with `TEST_ONLY` and without `ALLOW_MODESET`. If the driver refuses, the same frame is tried with `ALLOW_MODESET`, in the mode that is lit, and shown if the test passes: one black moment, which the log names. The display manager's first frame would have needed it anyway, and a panel that is left alone shows no prompt ([What the laptop found](#what-the-laptop-found)). If that is refused too, the output keeps what it shows, and the log says why. On `simpledrm` a mode-set costs nothing: its CRTC can be off while the firmware's picture is on screen, and nothing changes there ([What M0 found](#what-m0-found)).
 2. **Keep the mode that is lit**, even if it is not the monitor's preferred one. The theme's scale adapts to it; the mode stays.
 3. **Draw only what changes the picture.** Until there is something new, Mlem commits nothing at all.
 4. **A dark output may light up, a lit one never goes dark.** Outputs the firmware left dark are lit with their preferred mode, after the lit ones are steady.
@@ -217,6 +225,7 @@ Nothing in this list makes Catnip or Mrrp depend on Mlem. Without Mlem, Catnip's
 
 ## What Mlem cannot fix
 
+- **Drivers that take no first frame without a mode-set.** `i915` on the laptop's panel *(laptop)*. There is one black moment when Mlem's first frame comes, in the place of the one that the login screen's first frame would bring. A film has still to show it.
 - **Drivers that set a mode when they load.** `nouveau` and NVIDIA's own driver do, and so does `amdgpu` on older display hardware. There is one black moment when the driver arrives, whatever the splash does.
 - **Firmware that does not light the panel in its native mode.** Catnip's `display.resolution = "native"` sets it, and the change of mode happens in Catnip, behind its menu or its first frame.
 - **Laptops with two GPUs** where the firmware lit an output of the other GPU than the one whose driver comes first. Mlem waits for both.

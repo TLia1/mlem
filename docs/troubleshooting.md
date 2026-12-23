@@ -27,7 +27,8 @@ There is always a way to unlock the disk, and each needs less of Mlem than the o
 | Text between the firmware's logo and the splash | `quiet` is not on the command line, or the kernel's console takes the screen at once | `mlem doctor`, "The kernel's command line" and "The kernel's configuration" |
 | A change to the settings or the theme does not show | The image was made before it | `sudo mlem apply` |
 | The splash stays on screen after the boot for 30 s, then text | Nobody has told Mlem to leave: there is no display manager, or it does not say `plymouth quit`. `mlem-quit-late.service` ends it | Enable a display manager, or a getty on tty1 |
-| A black moment while the splash is on screen | Some graphics drivers set a mode when they load, whatever the splash does: `nouveau` and NVIDIA's own, and `amdgpu` on older hardware | [What Mlem cannot fix](design/handoff.md#what-mlem-cannot-fix) |
+| The firmware's logo until the splash comes, or for the whole boot | Catnip leaves it on screen, as its `display.handoff = "firmware"` says, which is the default. Until the graphics driver has loaded, nothing else can be shown | In `catnip.toml`, `display.handoff = "image"` leaves the picture of Catnip's theme, and `"color"` its colour. Then `sudo mlem apply`, which puts the same picture into the image |
+| A black moment while the splash is on screen | Some graphics drivers set a mode when they load, whatever the splash does: `nouveau` and NVIDIA's own, and `amdgpu` on older hardware. `i915` may take the splash's first frame only with one | [What Mlem cannot fix](design/handoff.md#what-mlem-cannot-fix) |
 | A black moment between the splash and the login screen | What the display manager draws after Mlem has left is up to it. Some set a mode of their own | Mrrp starts from Mlem's last picture, with no black frame |
 
 **The passphrase is not accepted**

@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "clap",
  "flate2",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "postcard",
  "proptest",
@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-preview"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "clap",
  "image",
@@ -2509,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-renderer"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "i-slint-common",
  "landlock",
@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-sys"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "drm 0.15.0",
  "drm-ffi",
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-theme"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "image",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-vm-camera"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "image",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-vm-first-frame"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "i-slint-common",
@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-vm-init"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "rustix 1.1.6",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-vm-monitor"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "drm 0.15.0",
  "libc",
@@ -2579,7 +2579,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-vm-probes"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "drm 0.15.0",
@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-vm-recorder"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "rustix 1.1.6",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "mlem-vm-scenario"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "mlemd"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "fontdue",
  "mlem-core",
@@ -5480,7 +5480,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "clap",

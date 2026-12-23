@@ -231,4 +231,4 @@ Step 4, and the two weeks, are on the laptop, with root: [Installing](../install
 
 **Done when** 1.0 is released, and every machine in the test list passes the checklist.
 
-So far: the workspace's version is 1.0.0, and a tag such as `v1.0.0` makes a release on GitHub, after all of CI, with the files of both packages as tarballs ([Packaging](packaging.md#releases)). Steps 1 to 4, and the checklist on any real machine, are still to do.
+So far: the workspace's version is 1.0.1, and a tag such as `v1.0.1` makes a release on GitHub, after all of CI, with the files of both packages as tarballs ([Packaging](packaging.md#releases)). Steps 1 to 4, and the checklist on any real machine, are still to do.

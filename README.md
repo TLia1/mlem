@@ -8,7 +8,7 @@ A boot splash for Linux, to take Plymouth's place: it draws from the initramfs, 
 - **A broken theme never keeps you from your disk.** It falls back to the default theme, then to a plain look, then to systemd's own console prompt.
 - **A drop-in for Plymouth.** systemd, Mrrp, GDM and SDDM talk to it through Plymouth's socket and command, unchanged.
 
-**Status: 1.0.0, tried in the test VM only.** There is a package for Arch, [releases](https://github.com/tlia1/mlem/releases) with the files for other distributions, `mlem doctor` and `mlem log`, and the users' documents. Its two weeks as the laptop's only splash are still to come, and so is the hardening of M8, so keep [the way back](docs/troubleshooting.md#booting-without-mlem) at hand. The [roadmap](docs/development/roadmap.md) says what is left.
+**Status: 1.0.1, tried in the test VM only.** There is a package for Arch, [releases](https://github.com/tlia1/mlem/releases) with the files for other distributions, `mlem doctor` and `mlem log`, and the users' documents. Its two weeks as the laptop's only splash are still to come, and so is the hardening of M8, so keep [the way back](docs/troubleshooting.md#booting-without-mlem) at hand. The [roadmap](docs/development/roadmap.md) says what is left.
 
 ## Where it sits
 

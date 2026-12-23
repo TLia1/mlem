@@ -5,7 +5,8 @@
 //! Mlem found it, and a [`Screen`] a head with two dumb buffers that frames
 //! are drawn into and shown with atomic commits. Which outputs to use, and
 //! what to draw, is decided elsewhere; the one decision made here is rule
-//! 1: a lit output is never given a mode-set, `simpledrm`'s excepted.
+//! 1: a lit output is given a mode-set only if its driver takes no frame
+//! without one.
 
 use std::fs::File;
 use std::io;
@@ -95,11 +96,15 @@ impl Card {
     /// is given a mode of the size `keep`, if it has one: the size the
     /// firmware and Catnip left, which the real driver's output should keep
     /// after it has taken over from simpledrm (docs/design/handoff.md, "What
-    /// M1 found"). Otherwise its preferred mode.
+    /// M1 found"). Otherwise, and if another output of the card is lit and
+    /// so has that picture already, its preferred mode (rule 4).
     pub fn heads(&self, keep: Option<(u16, u16)>) -> io::Result<Vec<Head>> {
         let resources = self.resource_handles()?;
         let mut heads: Vec<Head> = Vec::new();
         let simple = self.is_simpledrm();
+        let shows = |crtc: &crtc::Info| crtc.mode().is_some() && crtc.framebuffer().is_some();
+        let any_lit = resources.crtcs().iter().any(|crtc| self.get_crtc(*crtc).is_ok_and(|info| shows(&info)));
+        let keep = keep.filter(|_| !any_lit);
         for &handle in resources.connectors() {
             let mut info = self.get_connector(handle, false)?;
             // The kernel may not have asked the monitor yet.
@@ -130,7 +135,7 @@ impl Card {
             // Lit: it shows a picture that is not Mlem's, the firmware's or the
             // kernel's. simpledrm's CRTC may say it is off while the firmware's
             // picture is on screen (VM), so it counts as lit whatever it says.
-            let shows = crtc_info.mode().is_some() && crtc_info.framebuffer().is_some();
+            let shows = shows(&crtc_info);
             let lit = shows || simple;
             let preferred = || {
                 let modes = info.modes();
@@ -208,10 +213,11 @@ impl Head {
         (u32::from(width), u32::from(height))
     }
 
-    /// Rule 1 (docs/design/handoff.md, "Rules"): a lit output is never
-    /// given a mode-set, simpledrm's excepted, since a mode-set there
-    /// changes nothing on screen (VM). A dark output may be lit.
-    pub fn may_set_mode(&self) -> bool {
+    /// Whether a mode-set costs nothing that can be seen: on a dark output,
+    /// and on simpledrm's, where it changes nothing on screen (VM). On any
+    /// other it is a black moment, and the last resort (docs/design/handoff.md,
+    /// "Rules", rule 1).
+    pub fn mode_set_is_free(&self) -> bool {
         !self.lit || self.simple
     }
 }
@@ -312,7 +318,7 @@ pub struct Canvas<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Committed {
     pub framebuffer: u32,
-    /// It needed a mode-set, which only a dark output or simpledrm is given.
+    /// It needed a mode-set: a black moment, unless [`Head::mode_set_is_free`].
     pub mode_set: bool,
     /// A page-flip event will say when it is on screen. Without one, it is
     /// there when the commit returns.
@@ -322,8 +328,8 @@ pub struct Committed {
 /// Why a frame could not be shown.
 #[derive(Debug)]
 pub enum CommitError {
-    /// The output would need a mode-set, and it is lit (rule 1). It keeps
-    /// what it shows.
+    /// The output is lit, and takes the frame neither without a mode-set
+    /// nor with one. It keeps what it shows.
     Refused(io::Error),
     /// Somebody else is the card's master.
     NotMaster,
@@ -335,7 +341,7 @@ pub enum CommitError {
 impl std::fmt::Display for CommitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(e) => write!(f, "it would need a mode-set, and it is lit ({e})"),
+            Self::Refused(e) => write!(f, "it is lit, and refuses one even with a mode-set ({e})"),
             Self::NotMaster => write!(f, "another process is the card's master"),
             Self::Gone => write!(f, "the card has gone"),
             Self::Failed(e) => write!(f, "{e}"),
@@ -427,8 +433,10 @@ impl Screen {
     }
 
     /// Shows the back buffer. The first commit to an output is tried
-    /// without a mode-set first, and given one only if the output may have
-    /// one ([`Head::may_set_mode`]).
+    /// without a mode-set, and given one only if the driver refuses that
+    /// (rule 1). `i915` does, on a panel that the firmware lit *(laptop)*:
+    /// without the mode-set, nothing of Mlem would be seen there, a prompt
+    /// for a passphrase included.
     pub fn commit(&mut self, card: &Card) -> Result<Committed, CommitError> {
         let back = self.back_index();
         let framebuffer = self.buffers[back].framebuffer;
@@ -441,8 +449,14 @@ impl Screen {
                     Committed { framebuffer: framebuffer.into(), mode_set: false, event: true }
                 }
                 Err(e) if is_access(&e) => return Err(CommitError::NotMaster),
-                Err(e) if !self.head.may_set_mode() => return Err(CommitError::Refused(e)),
                 Err(_) => {
+                    // Not made dark for a frame that would not come.
+                    let test = AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET;
+                    if !self.head.mode_set_is_free()
+                        && let Err(e) = card.atomic_commit(test, request.clone())
+                    {
+                        return Err(CommitError::Refused(e));
+                    }
                     commit(card, AtomicCommitFlags::ALLOW_MODESET, request)?;
                     Committed { framebuffer: framebuffer.into(), mode_set: true, event: false }
                 }

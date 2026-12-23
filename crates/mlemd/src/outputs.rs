@@ -42,11 +42,13 @@ pub struct Outputs {
     next_id: u32,
     /// Frames on their way to the screen, and until when to wait for them.
     pending: Vec<(OutputId, Duration)>,
-    /// The size a dark output is lit with, if it can be: the first lit
-    /// output's, which is simpledrm's when the real driver takes over, or
-    /// what Catnip says it left (docs/design/handoff.md, rule 2).
+    /// The size a dark output is lit with, if it can be: simpledrm's when
+    /// the real driver takes over, or what Catnip says it left
+    /// (docs/design/handoff.md, rule 2). None once a real driver's output is
+    /// lit: that one has the firmware's picture, and the dark ones get their
+    /// preferred mode (rule 4).
     keep: Option<(u16, u16)>,
-    /// `keep` came from a lit output, and is not changed again.
+    /// A lit output has settled `keep`: what Catnip says no longer counts.
     keep_seen: bool,
 }
 
@@ -152,6 +154,10 @@ impl Outputs {
                 return Vec::new();
             }
         };
+        if heads.iter().any(|head| head.lit && !head.simple) {
+            self.keep = None;
+            self.keep_seen = true;
+        }
         let mut added = Vec::new();
         for head in heads {
             if entry.outputs.iter().any(|output| output.screen.head().connector == head.connector) {
@@ -207,6 +213,13 @@ impl Outputs {
                         committed.framebuffer,
                         if committed.mode_set { "with a mode-set" } else { "without a mode-set" }
                     );
+                    let head = output.screen.head();
+                    if committed.mode_set && !head.mode_set_is_free() {
+                        info!(
+                            "{} was lit, and its driver takes no frame without a mode-set: a black moment",
+                            head.name
+                        );
+                    }
                 }
                 if committed.event {
                     self.pending.push((id, now + FLIP_TIMEOUT));

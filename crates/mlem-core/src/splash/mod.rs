@@ -40,8 +40,7 @@ impl std::ops::Add<Duration> for Time {
     }
 }
 
-/// An output that `mlemd` can draw on: a connected monitor of a card, which
-/// took Mlem's first commit without a mode-set, or may be given one.
+/// An output that `mlemd` can draw on: a connected monitor of a card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OutputId(pub u32);
 
